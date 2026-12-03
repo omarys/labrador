@@ -93,9 +93,10 @@ func (p *Provider) Capabilities() provider.Capabilities {
 		CanBrowse: true,
 		// The API also accepts "recent", "popular" and "rating"; an unknown
 		// value silently degrades to "recent" server-side.
-		SupportedSorts: []domain.SortOrder{domain.SortRecent, domain.SortPopular, domain.SortRating},
-		HasTags:        true,
-		Media:          domain.MediaText,
+		SupportedSorts:         []domain.SortOrder{domain.SortRecent, domain.SortPopular, domain.SortRating},
+		HasTags:                true,
+		Media:                  domain.MediaText,
+		MaxConcurrentDownloads: 1,
 	}
 }
 

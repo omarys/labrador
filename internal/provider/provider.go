@@ -14,6 +14,9 @@ type Capabilities struct {
 	HasTags        bool               `json:"has_tags"`
 	// Media declares how chapters are archived. Empty means domain.MediaImage.
 	Media domain.MediaType `json:"media,omitempty"`
+	// MaxConcurrentDownloads caps how many chapter downloads may run at once
+	// for this provider. Zero uses the downloader default.
+	MaxConcurrentDownloads int `json:"max_concurrent_downloads,omitempty"`
 }
 
 // IsText reports whether this provider's chapters are prose rather than page

@@ -28,6 +28,9 @@ func TestNovelPing_CapabilitiesAreText(t *testing.T) {
 	if !caps.IsText() || caps.Media != domain.MediaText {
 		t.Errorf("expected text media, got %+v", caps)
 	}
+	if caps.MaxConcurrentDownloads != 1 {
+		t.Errorf("MaxConcurrentDownloads = %d, want 1", caps.MaxConcurrentDownloads)
+	}
 	if !caps.CanSearch || !caps.CanBrowse || !caps.HasTags {
 		t.Errorf("expected search/browse/tags to be enabled, got %+v", caps)
 	}

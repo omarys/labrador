@@ -2,9 +2,13 @@ package downloader_test
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/omarys/labrador/internal/domain"
 	"github.com/omarys/labrador/internal/downloader"
@@ -14,16 +18,23 @@ import (
 // textProv is a prose provider: it declares text media and implements
 // provider.TextProvider instead of returning page images.
 type textProv struct {
-	id   string
-	body string
-	err  error
+	id            string
+	body          string
+	err           error
+	maxConcurrent int
+	delay         time.Duration
+	active        int32
+	peak          int32
 }
 
 func (p *textProv) ID() string   { return p.id }
 func (p *textProv) Name() string { return p.id }
 
 func (p *textProv) Capabilities() provider.Capabilities {
-	return provider.Capabilities{Media: domain.MediaText}
+	return provider.Capabilities{
+		Media:                  domain.MediaText,
+		MaxConcurrentDownloads: p.maxConcurrent,
+	}
 }
 
 func (p *textProv) MatchesURL(string) bool { return true }
@@ -45,6 +56,17 @@ func (p *textProv) GetPages(context.Context, domain.Chapter) ([]domain.Page, err
 }
 
 func (p *textProv) GetChapterText(context.Context, domain.Chapter) (string, error) {
+	cur := atomic.AddInt32(&p.active, 1)
+	for {
+		peak := atomic.LoadInt32(&p.peak)
+		if cur <= peak || atomic.CompareAndSwapInt32(&p.peak, peak, cur) {
+			break
+		}
+	}
+	if p.delay > 0 {
+		time.Sleep(p.delay)
+	}
+	atomic.AddInt32(&p.active, -1)
 	return p.body, p.err
 }
 
@@ -173,5 +195,58 @@ func TestChapterLookupIgnoresTheOtherMediaType(t *testing.T) {
 	}
 	if got := downloader.FindExistingChapterFile(dir, series, chapter, domain.MediaImage); got != archive {
 		t.Errorf("image lookup = %q, want the archive %q, not the prose file", got, archive)
+	}
+}
+
+func TestDownloadChapter_MaxConcurrentDownloads_One(t *testing.T) {
+	origCooldown := downloader.ThrottleCooldown
+	downloader.ThrottleCooldown = 30 * time.Millisecond
+	defer func() { downloader.ThrottleCooldown = origCooldown }()
+
+	outDir := t.TempDir()
+	prov := &textProv{
+		id:            "serial-novel",
+		body:          "Chapter text.",
+		maxConcurrent: 1,
+		delay:         40 * time.Millisecond,
+	}
+	dl := downloader.New(nil)
+
+	if w := dl.ProviderWorkersFor(prov); w != 1 {
+		t.Fatalf("ProviderWorkersFor before download = %d, want 1", w)
+	}
+
+	series := domain.Series{ID: "s1", Title: "Serial Novel"}
+	var wg sync.WaitGroup
+	errs := make(chan error, 3)
+	for i := 1; i <= 3; i++ {
+		wg.Add(1)
+		ch := domain.Chapter{ID: fmt.Sprintf("c%d", i), Title: fmt.Sprintf("Chapter %d", i)}
+		go func(chapter domain.Chapter) {
+			defer wg.Done()
+			_, err := dl.DownloadChapter(context.Background(), prov, series, chapter, downloader.DownloadOptions{OutputDir: outDir})
+			errs <- err
+		}(ch)
+	}
+	wg.Wait()
+	close(errs)
+
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("DownloadChapter failed: %v", err)
+		}
+	}
+	if peak := atomic.LoadInt32(&prov.peak); peak != 1 {
+		t.Fatalf("peak concurrent downloads = %d, want 1", peak)
+	}
+
+	// Throttle recovery must not raise the limit above the provider's declared cap.
+	dl.GetProviderThrottleState(prov.ID()).MarkThrottled()
+	time.Sleep(45 * time.Millisecond)
+	if w := dl.ProviderWorkersFor(prov); w != 1 {
+		t.Fatalf("ProviderWorkersFor after cooldown = %d, want 1", w)
+	}
+	if w := dl.ProviderWorkers(prov.ID()); w != 1 {
+		t.Fatalf("ProviderWorkers after cooldown = %d, want 1", w)
 	}
 }

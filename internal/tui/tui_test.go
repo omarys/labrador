@@ -180,6 +180,7 @@ func TestTUI_SearchVimMode(t *testing.T) {
 type recordingProv struct {
 	caps       provider.Capabilities
 	tags       []domain.Tag
+	chapters   []domain.Chapter
 	lastBrowse provider.BrowseOptions
 }
 
@@ -198,7 +199,7 @@ func (r *recordingProv) Browse(_ context.Context, opts provider.BrowseOptions) (
 }
 func (r *recordingProv) GetTags(_ context.Context) ([]domain.Tag, error) { return r.tags, nil }
 func (r *recordingProv) GetChapters(_ context.Context, _ domain.Series) ([]domain.Chapter, error) {
-	return nil, nil
+	return r.chapters, nil
 }
 func (r *recordingProv) GetPages(_ context.Context, _ domain.Chapter) ([]domain.Page, error) {
 	return nil, nil
@@ -463,5 +464,49 @@ func TestSelectedSeriesInfoJSONCarriesProviderSet(t *testing.T) {
 	}
 	if len(bare.Providers) != 0 {
 		t.Fatalf("expected empty providers, got %v", bare.Providers)
+	}
+}
+
+func TestTUI_QueueRespectsProviderMaxConcurrentDownloads(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+
+	prov := &recordingProv{
+		caps: provider.Capabilities{
+			CanSearch:              true,
+			CanBrowse:              true,
+			Media:                  domain.MediaText,
+			MaxConcurrentDownloads: 1,
+		},
+		chapters: []domain.Chapter{
+			{ID: "c1", Title: "Chapter 1"},
+			{ID: "c2", Title: "Chapter 2"},
+			{ID: "c3", Title: "Chapter 3"},
+		},
+	}
+
+	reg := provider.NewRegistry()
+	if err := reg.Register(prov); err != nil {
+		t.Fatalf("register provider: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	m := tui.NewModel(reg, downloader.New(nil), ctx, cancel)
+	// Open provider -> switch to Browse tab -> load series.
+	mod, _ := updateMsg(&m, tea.KeyMsg{Type: tea.KeyEnter})
+	mod, cmd := pressRune(mod, 'l')
+	mod = runCmd(t, mod, cmd)
+	// Open first series -> load chapters.
+	mod, cmd = updateMsg(mod, tea.KeyMsg{Type: tea.KeyEnter})
+	mod = runCmd(t, mod, cmd)
+	// Select all chapters and queue downloads.
+	mod, _ = pressRune(mod, 'a')
+	mod, _ = pressRune(mod, 'd')
+	// Switch to Queue screen and inspect counts without executing download cmds.
+	mod, _ = pressRune(mod, 'Q')
+
+	view := mod.View()
+	if !strings.Contains(view, "2 queued") || !strings.Contains(view, "1 downloading") {
+		t.Fatalf("expected 1 downloading and 2 queued for single-worker provider, got:\n%s", view)
 	}
 }

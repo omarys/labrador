@@ -70,11 +70,12 @@ func (p *Provider) Name() string { return Name }
 
 func (p *Provider) Capabilities() provider.Capabilities {
 	return provider.Capabilities{
-		CanSearch:      true,
-		CanBrowse:      true,
-		SupportedSorts: []domain.SortOrder{domain.SortPopular, domain.SortRecent},
-		HasTags:        true,
-		Media:          domain.MediaText,
+		CanSearch:              true,
+		CanBrowse:              true,
+		SupportedSorts:         []domain.SortOrder{domain.SortPopular, domain.SortRecent},
+		HasTags:                true,
+		Media:                  domain.MediaText,
+		MaxConcurrentDownloads: 1,
 	}
 }
 

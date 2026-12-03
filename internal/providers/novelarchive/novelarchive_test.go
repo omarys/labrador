@@ -35,6 +35,9 @@ func TestCapabilities(t *testing.T) {
 	if caps.Media != domain.MediaText || !caps.IsText() {
 		t.Errorf("Media = %q, want %q", caps.Media, domain.MediaText)
 	}
+	if caps.MaxConcurrentDownloads != 1 {
+		t.Errorf("MaxConcurrentDownloads = %d, want 1", caps.MaxConcurrentDownloads)
+	}
 
 	want := map[domain.SortOrder]bool{
 		domain.SortRecent:  true,

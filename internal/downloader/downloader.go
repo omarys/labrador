@@ -60,6 +60,7 @@ type DownloadResult struct {
 // ProviderThrottleState manages dynamic worker concurrency and throttling per provider.
 type ProviderThrottleState struct {
 	mu            sync.Mutex
+	maxWorkers    int
 	workers       int
 	activeWorkers int
 	isThrottled   bool
@@ -68,22 +69,47 @@ type ProviderThrottleState struct {
 }
 
 func (s *ProviderThrottleState) initLocked() {
-	if s.workers == 0 {
-		s.workers = DefaultProviderWorkers
+	if s.maxWorkers <= 0 {
+		s.maxWorkers = DefaultProviderWorkers
+	}
+	if s.workers == 0 || s.workers > s.maxWorkers {
+		s.workers = s.maxWorkers
 	}
 	if s.notifyCh == nil {
 		s.notifyCh = make(chan struct{})
 	}
 }
 
+func (s *ProviderThrottleState) recoverLocked() {
+	if s.isThrottled && time.Since(s.lastThrottled) >= ThrottleCooldown {
+		s.workers = s.maxWorkers
+		s.isThrottled = false
+	}
+}
+
+func (s *ProviderThrottleState) setMaxWorkers(max int) {
+	if max <= 0 {
+		max = DefaultProviderWorkers
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.maxWorkers == max {
+		return
+	}
+	s.maxWorkers = max
+	s.initLocked()
+	if !s.isThrottled || s.workers > s.maxWorkers {
+		s.workers = s.maxWorkers
+	}
+	close(s.notifyCh)
+	s.notifyCh = make(chan struct{})
+}
+
 func (s *ProviderThrottleState) Workers() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.initLocked()
-	if s.isThrottled && time.Since(s.lastThrottled) >= ThrottleCooldown {
-		s.workers = DefaultProviderWorkers
-		s.isThrottled = false
-	}
+	s.recoverLocked()
 	return s.workers
 }
 
@@ -91,10 +117,7 @@ func (s *ProviderThrottleState) IsThrottled() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.initLocked()
-	if s.isThrottled && time.Since(s.lastThrottled) >= ThrottleCooldown {
-		s.workers = DefaultProviderWorkers
-		s.isThrottled = false
-	}
+	s.recoverLocked()
 	return s.isThrottled
 }
 
@@ -102,7 +125,7 @@ func (s *ProviderThrottleState) MarkThrottled() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.initLocked()
-	s.workers = ThrottledProviderWorkers
+	s.workers = min(ThrottledProviderWorkers, s.maxWorkers)
 	s.isThrottled = true
 	s.lastThrottled = time.Now()
 	close(s.notifyCh)
@@ -113,7 +136,7 @@ func (s *ProviderThrottleState) Reset() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.initLocked()
-	s.workers = DefaultProviderWorkers
+	s.workers = s.maxWorkers
 	s.isThrottled = false
 	close(s.notifyCh)
 	s.notifyCh = make(chan struct{})
@@ -124,10 +147,7 @@ func (s *ProviderThrottleState) AcquireWorker(ctx context.Context) error {
 	for {
 		s.mu.Lock()
 		s.initLocked()
-		if s.isThrottled && time.Since(s.lastThrottled) >= ThrottleCooldown {
-			s.workers = DefaultProviderWorkers
-			s.isThrottled = false
-		}
+		s.recoverLocked()
 		if s.activeWorkers < s.workers {
 			s.activeWorkers++
 			s.mu.Unlock()
@@ -156,11 +176,16 @@ func (s *ProviderThrottleState) ReleaseWorker() {
 	s.notifyCh = make(chan struct{})
 }
 
+type providerSemaphore struct {
+	sem *semaphore.Weighted
+	cap int64
+}
+
 // Downloader manages polite scraping, page fetching, dynamic worker pools, and archive creation.
 type Downloader struct {
 	client         *http.Client
 	mu             sync.Mutex
-	semaphores     map[string]*semaphore.Weighted
+	semaphores     map[string]providerSemaphore
 	throttleStates map[string]*ProviderThrottleState
 }
 
@@ -171,22 +196,58 @@ func New(client *http.Client) *Downloader {
 	}
 	return &Downloader{
 		client:         client,
-		semaphores:     make(map[string]*semaphore.Weighted),
+		semaphores:     make(map[string]providerSemaphore),
 		throttleStates: make(map[string]*ProviderThrottleState),
 	}
 }
 
+func providerMaxWorkers(prov provider.Provider) int {
+	if prov != nil {
+		if max := prov.Capabilities().MaxConcurrentDownloads; max > 0 {
+			return max
+		}
+	}
+	return DefaultProviderWorkers
+}
+
 // getSemaphore returns the concurrency semaphore for a specific provider ID.
-func (d *Downloader) getSemaphore(providerID string) *semaphore.Weighted {
+func (d *Downloader) getSemaphore(providerID string, maxWorkers int) providerSemaphore {
+	if maxWorkers <= 0 {
+		maxWorkers = DefaultProviderWorkers
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	sem, exists := d.semaphores[providerID]
+	entry, exists := d.semaphores[providerID]
 	if !exists {
-		sem = semaphore.NewWeighted(int64(DefaultProviderWorkers))
-		d.semaphores[providerID] = sem
+		entry = providerSemaphore{
+			sem: semaphore.NewWeighted(int64(maxWorkers)),
+			cap: int64(maxWorkers),
+		}
+		d.semaphores[providerID] = entry
 	}
-	return sem
+	return entry
+}
+
+func (d *Downloader) providerThrottleState(providerID string, maxWorkers int) *ProviderThrottleState {
+	if maxWorkers <= 0 {
+		maxWorkers = DefaultProviderWorkers
+	}
+	d.mu.Lock()
+	state, exists := d.throttleStates[providerID]
+	if !exists {
+		state = &ProviderThrottleState{
+			maxWorkers: maxWorkers,
+			workers:    maxWorkers,
+		}
+		d.throttleStates[providerID] = state
+		d.mu.Unlock()
+		return state
+	}
+	d.mu.Unlock()
+
+	state.setMaxWorkers(maxWorkers)
+	return state
 }
 
 // GetProviderThrottleState returns or initializes the concurrency state for a provider.
@@ -197,16 +258,26 @@ func (d *Downloader) GetProviderThrottleState(providerID string) *ProviderThrott
 	state, exists := d.throttleStates[providerID]
 	if !exists {
 		state = &ProviderThrottleState{
-			workers: DefaultProviderWorkers,
+			maxWorkers: DefaultProviderWorkers,
+			workers:    DefaultProviderWorkers,
 		}
 		d.throttleStates[providerID] = state
 	}
 	return state
 }
 
-// ProviderWorkers returns the active worker count for a provider (3 or 1).
+// ProviderWorkers returns the active worker count for a provider.
 func (d *Downloader) ProviderWorkers(providerID string) int {
 	return d.GetProviderThrottleState(providerID).Workers()
+}
+
+// ProviderWorkersFor returns the active worker count for a provider, applying
+// any concurrency limit declared in its Capabilities.
+func (d *Downloader) ProviderWorkersFor(prov provider.Provider) int {
+	if prov == nil {
+		return DefaultProviderWorkers
+	}
+	return d.providerThrottleState(prov.ID(), providerMaxWorkers(prov)).Workers()
 }
 
 // IsProviderThrottled returns true if the provider is currently backed off.
@@ -348,19 +419,20 @@ func (d *Downloader) DownloadChapter(
 		}
 	}
 
-	// 2. Acquire provider-level worker slot (allows up to DefaultProviderWorkers, backing off to 1 if throttled)
-	throttleState := d.GetProviderThrottleState(prov.ID())
-	sem := d.getSemaphore(prov.ID())
+	// 2. Acquire provider-level worker slot (up to the provider's cap, backing off to 1 if throttled)
+	maxWorkers := providerMaxWorkers(prov)
+	throttleState := d.providerThrottleState(prov.ID(), maxWorkers)
+	semEntry := d.getSemaphore(prov.ID(), maxWorkers)
 
 	weight := int64(1)
 	if throttleState.IsThrottled() {
-		weight = int64(DefaultProviderWorkers)
+		weight = semEntry.cap
 	}
 
-	if err := sem.Acquire(ctx, weight); err != nil {
+	if err := semEntry.sem.Acquire(ctx, weight); err != nil {
 		return nil, fmt.Errorf("acquiring worker slot for provider %s: %w", prov.ID(), err)
 	}
-	defer sem.Release(weight)
+	defer semEntry.sem.Release(weight)
 
 	// 3. Prose media skips page discovery entirely: one HTTP fetch, one .md file.
 	if opts.Media == domain.MediaText {

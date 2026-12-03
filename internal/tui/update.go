@@ -673,7 +673,7 @@ func (m *Model) startNextDownload() (tea.Model, tea.Cmd) {
 	for _, item := range m.queue {
 		if item.Status == StatusQueued && item.Provider != nil {
 			provID := item.Provider.ID()
-			limit := m.downloader.ProviderWorkers(provID)
+			limit := m.downloader.ProviderWorkersFor(item.Provider)
 			if activePerProvider[provID] < limit {
 				item.Status = StatusDownloading
 				activePerProvider[provID]++
