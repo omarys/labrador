@@ -39,6 +39,7 @@ import (
 // comic site answering "solo leveling" with nothing is correct behaviour.
 var smokeQueries = map[string]string{
 	"readcomicsonline": "batman",
+	"xoxocomic":        "batman",
 }
 
 // smokeQuery picks the term to search with, unless the caller set one

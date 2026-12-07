@@ -14,6 +14,7 @@ import (
 	"github.com/omarys/labrador/internal/providers/readcomicsonline"
 	"github.com/omarys/labrador/internal/providers/webtoons"
 	"github.com/omarys/labrador/internal/providers/weebcentral"
+	"github.com/omarys/labrador/internal/providers/xoxocomic"
 )
 
 // RegisterAll registers all public and local private providers into the registry.
@@ -25,6 +26,7 @@ func RegisterAll(reg *provider.Registry, client *http.Client) {
 	_ = reg.Register(mangadex.New(client))
 	_ = reg.Register(mangakatana.New(client))
 	_ = reg.Register(readcomicsonline.New(client))
+	_ = reg.Register(xoxocomic.New(client))
 	_ = reg.Register(weebcentral.New(client))
 	_ = reg.Register(webtoons.New(client))
 	_ = reg.Register(novelping.New(client))
