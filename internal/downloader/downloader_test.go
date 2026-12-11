@@ -221,6 +221,10 @@ func TestDownloader_ThrottleCooldownRecovery(t *testing.T) {
 }
 
 func TestDownloader_ThrottleBackoff(t *testing.T) {
+	origPause := downloader.RateLimitBasePause
+	downloader.RateLimitBasePause = 20 * time.Millisecond
+	defer func() { downloader.RateLimitBasePause = origPause }()
+
 	var attempts int32
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cnt := atomic.AddInt32(&attempts, 1)
@@ -267,6 +271,10 @@ func TestDownloader_ThrottleBackoff(t *testing.T) {
 }
 
 func TestDownloader_DynamicPageConcurrency_ThrottledBackoff(t *testing.T) {
+	origPause := downloader.RateLimitBasePause
+	downloader.RateLimitBasePause = 20 * time.Millisecond
+	defer func() { downloader.RateLimitBasePause = origPause }()
+
 	var activeReqs int32
 	var completedReqs int32
 	var throttledOnce int32

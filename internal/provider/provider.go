@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"time"
 
 	"github.com/omarys/labrador/internal/domain"
 )
@@ -17,6 +18,9 @@ type Capabilities struct {
 	// MaxConcurrentDownloads caps how many chapter downloads may run at once
 	// for this provider. Zero uses the downloader default.
 	MaxConcurrentDownloads int `json:"max_concurrent_downloads,omitempty"`
+	// RequestDelay is the minimum interval between consecutive chapter requests
+	// for this provider. Zero disables pacing.
+	RequestDelay time.Duration `json:"request_delay,omitempty"`
 }
 
 // IsText reports whether this provider's chapters are prose rather than page

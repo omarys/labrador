@@ -21,6 +21,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/PuerkitoBio/goquery"
 	"github.com/omarys/labrador/internal/domain"
@@ -76,6 +77,7 @@ func (p *Provider) Capabilities() provider.Capabilities {
 		HasTags:                true,
 		Media:                  domain.MediaText,
 		MaxConcurrentDownloads: 1,
+		RequestDelay:           2 * time.Second,
 	}
 }
 

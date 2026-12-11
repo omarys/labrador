@@ -28,7 +28,12 @@ const (
 )
 
 var (
-	ThrottleCooldown = 30 * time.Second // Cooldown period before recovering back to DefaultProviderWorkers
+	ThrottleCooldown        = 30 * time.Second // Cooldown period before recovering back to DefaultProviderWorkers
+	TextRetryBaseBackoff    = 3 * time.Second  // Base backoff when retrying non-429 throttled text chapter fetches
+	RateLimitBasePause      = 15 * time.Second // Provider-wide pause on first HTTP 429 (doubles per consecutive 429)
+	RateLimitMaxPause       = 2 * time.Minute  // Upper bound for progressive provider-wide 429 pause
+	PreemptivePauseEvery    = 40               // Insert a breather pause every N completed downloads on paced providers
+	PreemptivePauseDuration = 20 * time.Second // Duration of each preemptive breather pause
 )
 
 // DownloadOptions configures destination paths for downloads.
@@ -57,15 +62,21 @@ type DownloadResult struct {
 	Skipped        bool     `json:"skipped,omitempty"`
 }
 
-// ProviderThrottleState manages dynamic worker concurrency and throttling per provider.
+// ProviderThrottleState manages dynamic worker concurrency, rate-limit pauses,
+// and preemptive batch pacing per provider.
 type ProviderThrottleState struct {
-	mu            sync.Mutex
-	maxWorkers    int
-	workers       int
-	activeWorkers int
-	isThrottled   bool
-	lastThrottled time.Time
-	notifyCh      chan struct{}
+	mu                 sync.Mutex
+	maxWorkers         int
+	workers            int
+	activeWorkers      int
+	isThrottled        bool
+	lastThrottled      time.Time
+	throttleStreak     int
+	pausedUntil        time.Time
+	nextRequest        time.Time
+	completedDownloads int
+	lastCompleted      time.Time
+	notifyCh           chan struct{}
 }
 
 func (s *ProviderThrottleState) initLocked() {
@@ -81,9 +92,11 @@ func (s *ProviderThrottleState) initLocked() {
 }
 
 func (s *ProviderThrottleState) recoverLocked() {
-	if s.isThrottled && time.Since(s.lastThrottled) >= ThrottleCooldown {
+	now := time.Now()
+	if s.isThrottled && now.Sub(s.lastThrottled) >= ThrottleCooldown && !now.Before(s.pausedUntil) {
 		s.workers = s.maxWorkers
 		s.isThrottled = false
+		s.throttleStreak = 0
 	}
 }
 
@@ -132,12 +145,114 @@ func (s *ProviderThrottleState) MarkThrottled() {
 	s.notifyCh = make(chan struct{})
 }
 
+// MarkRateLimited backs off workers to 1 and inserts a progressive
+// provider-wide pause (RateLimitBasePause * 2^(streak-1), capped at
+// RateLimitMaxPause, or retryAfter if larger).
+func (s *ProviderThrottleState) MarkRateLimited(retryAfter time.Duration) time.Duration {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.initLocked()
+	s.recoverLocked()
+
+	now := time.Now()
+	s.workers = min(ThrottledProviderWorkers, s.maxWorkers)
+	s.isThrottled = true
+	s.lastThrottled = now
+	s.throttleStreak++
+
+	shift := min(s.throttleStreak-1, 6)
+	pause := RateLimitBasePause << shift
+	if RateLimitMaxPause > 0 && pause > RateLimitMaxPause {
+		pause = RateLimitMaxPause
+	}
+	if retryAfter > pause {
+		pause = retryAfter
+	}
+	if pause > 0 {
+		until := now.Add(pause)
+		if until.After(s.pausedUntil) {
+			s.pausedUntil = until
+		}
+		if until.After(s.nextRequest) {
+			s.nextRequest = until
+		}
+	}
+
+	close(s.notifyCh)
+	s.notifyCh = make(chan struct{})
+	return pause
+}
+
+// PausedUntil returns the active provider-wide pause deadline, or zero if not paused.
+func (s *ProviderThrottleState) PausedUntil() time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.pausedUntil.After(time.Now()) {
+		return s.pausedUntil
+	}
+	return time.Time{}
+}
+
+// WaitIfPaused blocks until any active provider-wide pause expires or ctx is cancelled.
+func (s *ProviderThrottleState) WaitIfPaused(ctx context.Context) error {
+	for {
+		s.mu.Lock()
+		wait := time.Until(s.pausedUntil)
+		s.mu.Unlock()
+
+		if wait <= 0 {
+			return nil
+		}
+
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
+// RecordDownloadComplete records a completed network download for this provider.
+// On paced providers (requestDelay > 0), every PreemptivePauseEvery downloads in
+// a continuous burst schedules a preemptive breather pause to avoid rolling-window 429s.
+func (s *ProviderThrottleState) RecordDownloadComplete(requestDelay time.Duration) time.Duration {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.initLocked()
+
+	now := time.Now()
+	if !s.lastCompleted.IsZero() && now.Sub(s.lastCompleted) >= ThrottleCooldown {
+		s.completedDownloads = 0
+	}
+	s.completedDownloads++
+	s.lastCompleted = now
+
+	if requestDelay > 0 && PreemptivePauseEvery > 0 && PreemptivePauseDuration > 0 && s.completedDownloads%PreemptivePauseEvery == 0 {
+		until := now.Add(PreemptivePauseDuration)
+		if until.After(s.pausedUntil) {
+			s.pausedUntil = until
+		}
+		if until.After(s.nextRequest) {
+			s.nextRequest = until
+		}
+		return PreemptivePauseDuration
+	}
+	return 0
+}
+
 func (s *ProviderThrottleState) Reset() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.initLocked()
 	s.workers = s.maxWorkers
 	s.isThrottled = false
+	s.throttleStreak = 0
+	s.pausedUntil = time.Time{}
+	s.nextRequest = time.Time{}
+	s.completedDownloads = 0
+	s.lastCompleted = time.Time{}
 	close(s.notifyCh)
 	s.notifyCh = make(chan struct{})
 }
@@ -161,6 +276,65 @@ func (s *ProviderThrottleState) AcquireWorker(ctx context.Context) error {
 			return ctx.Err()
 		case <-notify:
 		}
+	}
+}
+
+// WaitTurn enforces any active provider-wide pause and the minimum interval
+// between consecutive requests for a provider. For paced providers (delay > 0),
+// the interval progressively widens as a continuous download burst grows, and
+// doubles while the provider is throttled.
+func (s *ProviderThrottleState) WaitTurn(ctx context.Context, delay time.Duration) error {
+	if err := s.WaitIfPaused(ctx); err != nil {
+		return err
+	}
+	if delay <= 0 {
+		return nil
+	}
+
+	s.mu.Lock()
+	s.initLocked()
+	s.recoverLocked()
+
+	now := time.Now()
+	if !s.lastCompleted.IsZero() && now.Sub(s.lastCompleted) >= ThrottleCooldown {
+		s.completedDownloads = 0
+	}
+
+	effective := delay
+	if PreemptivePauseEvery > 0 && s.completedDownloads >= PreemptivePauseEvery {
+		tiers := s.completedDownloads / PreemptivePauseEvery
+		progressive := delay + (delay*time.Duration(tiers))/4
+		if progressive > delay*2 {
+			progressive = delay * 2
+		}
+		effective = progressive
+	}
+	if s.isThrottled && effective < delay*2 {
+		effective = delay * 2
+	}
+
+	baseline := now
+	if s.pausedUntil.After(baseline) {
+		baseline = s.pausedUntil
+	}
+	if s.nextRequest.After(baseline) {
+		baseline = s.nextRequest
+	}
+	wait := baseline.Sub(now)
+	s.nextRequest = baseline.Add(effective)
+	s.mu.Unlock()
+
+	if wait <= 0 {
+		return nil
+	}
+
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
 	}
 }
 
@@ -439,10 +613,24 @@ func (d *Downloader) DownloadChapter(
 		return d.downloadTextChapter(ctx, prov, series, chapter, destPath, absPath, throttleState)
 	}
 
-	// 4. Discover chapter pages
-	pages, err := prov.GetPages(ctx, chapter)
-	if err != nil {
-		if strings.Contains(err.Error(), "429") || strings.Contains(err.Error(), "503") || strings.Contains(err.Error(), "403") {
+	// 4. Discover chapter pages (respecting any active rate-limit pause and retrying 429s)
+	var pages []domain.Page
+	for attempt := 0; attempt < MaxRetries; attempt++ {
+		if err := throttleState.WaitTurn(ctx, prov.Capabilities().RequestDelay); err != nil {
+			return nil, fmt.Errorf("waiting for provider %s pacing: %w", prov.ID(), err)
+		}
+		pages, err = prov.GetPages(ctx, chapter)
+		if err == nil {
+			break
+		}
+		if isRateLimitError(err) {
+			throttleState.MarkRateLimited(0)
+			if attempt == MaxRetries-1 {
+				return nil, fmt.Errorf("getting chapter pages: %w", err)
+			}
+			continue
+		}
+		if isThrottleError(err) {
 			throttleState.MarkThrottled()
 		}
 		return nil, fmt.Errorf("getting chapter pages: %w", err)
@@ -481,6 +669,7 @@ func (d *Downloader) DownloadChapter(
 	if err := archive.WriteCBZ(destPath, series, chapter, pageDataList); err != nil {
 		return nil, fmt.Errorf("writing CBZ: %w", err)
 	}
+	throttleState.RecordDownloadComplete(prov.Capabilities().RequestDelay)
 
 	return &DownloadResult{
 		ProviderID:     prov.ID(),
@@ -519,17 +708,48 @@ func (d *Downloader) downloadTextChapter(
 	}
 	defer throttleState.ReleaseWorker()
 
-	body, err := textProv.GetChapterText(ctx, chapter)
-	if err != nil {
-		if strings.Contains(err.Error(), "429") || strings.Contains(err.Error(), "503") || strings.Contains(err.Error(), "403") {
-			throttleState.MarkThrottled()
+	delay := prov.Capabilities().RequestDelay
+	var body string
+	var err error
+	for attempt := 0; attempt < MaxRetries; attempt++ {
+		if err = throttleState.WaitTurn(ctx, delay); err != nil {
+			return nil, fmt.Errorf("waiting for provider %s pacing: %w", prov.ID(), err)
 		}
-		return nil, fmt.Errorf("getting chapter text: %w", err)
+
+		body, err = textProv.GetChapterText(ctx, chapter)
+		if err == nil {
+			break
+		}
+		if isRateLimitError(err) {
+			throttleState.MarkRateLimited(0)
+			if attempt == MaxRetries-1 {
+				return nil, fmt.Errorf("getting chapter text: %w", err)
+			}
+			continue
+		}
+		if !isThrottleError(err) {
+			return nil, fmt.Errorf("getting chapter text: %w", err)
+		}
+
+		throttleState.MarkThrottled()
+		if attempt == MaxRetries-1 {
+			return nil, fmt.Errorf("getting chapter text: %w", err)
+		}
+
+		backoff := TextRetryBaseBackoff << attempt
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
 	}
 
 	if err := archive.WriteText(destPath, series, chapter, body); err != nil {
 		return nil, fmt.Errorf("writing text chapter: %w", err)
 	}
+	throttleState.RecordDownloadComplete(delay)
 
 	return &DownloadResult{
 		ProviderID:     prov.ID(),
@@ -551,7 +771,11 @@ func (d *Downloader) downloadTextChapter(
 func (d *Downloader) fetchPageWithRetry(ctx context.Context, providerID string, page domain.Page) (archive.PageData, error) {
 	var lastErr error
 
+	state := d.GetProviderThrottleState(providerID)
 	for attempt := 0; attempt < MaxRetries; attempt++ {
+		if err := state.WaitIfPaused(ctx); err != nil {
+			return archive.PageData{}, err
+		}
 		if attempt > 0 {
 			select {
 			case <-ctx.Done():
@@ -578,13 +802,26 @@ func (d *Downloader) fetchPageWithRetry(ctx context.Context, providerID string, 
 			continue
 		}
 
-		// Detect HTTP throttling (429 Too Many Requests, 503 Service Unavailable, 403 Forbidden)
-		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusForbidden {
+		// HTTP 429 triggers an immediate progressive provider-wide pause across all workers.
+		if resp.StatusCode == http.StatusTooManyRequests {
+			retryHeader := resp.Header.Get("Retry-After")
+			_ = resp.Body.Close()
+
+			state.MarkRateLimited(parseRetryAfter(retryHeader))
+			if err := state.WaitIfPaused(ctx); err != nil {
+				return archive.PageData{}, err
+			}
+			lastErr = fmt.Errorf("throttled by provider (HTTP %d)", resp.StatusCode)
+			continue
+		}
+
+		// Detect non-429 HTTP throttling (503 Service Unavailable, 403 Forbidden)
+		if resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusForbidden {
 			retryHeader := resp.Header.Get("Retry-After")
 			_ = resp.Body.Close()
 
 			// Back off this provider to 1 worker
-			d.GetProviderThrottleState(providerID).MarkThrottled()
+			state.MarkThrottled()
 
 			// Compute exponential backoff with Retry-After support
 			backoff := time.Duration(1<<attempt) * 500 * time.Millisecond
@@ -676,6 +913,21 @@ func sanitizeFilename(name string) string {
 		clean = strings.TrimSpace(clean[:200])
 	}
 	return clean
+}
+
+func isRateLimitError(err error) bool {
+	if err == nil {
+		return false
+	}
+	return strings.Contains(err.Error(), "429")
+}
+
+func isThrottleError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "429") || strings.Contains(msg, "503") || strings.Contains(msg, "403")
 }
 
 func parseRetryAfter(header string) time.Duration {

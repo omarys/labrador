@@ -97,6 +97,7 @@ func (p *Provider) Capabilities() provider.Capabilities {
 		HasTags:                true,
 		Media:                  domain.MediaText,
 		MaxConcurrentDownloads: 1,
+		RequestDelay:           2 * time.Second,
 	}
 }
 
