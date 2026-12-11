@@ -106,7 +106,8 @@ func (p *Provider) MatchesURL(rawURL string) bool {
 	if err != nil {
 		return false
 	}
-	return strings.Contains(strings.ToLower(u.Host), "novelarchive.st")
+	host := strings.ToLower(u.Host)
+	return strings.Contains(host, "novelarchive.st") || strings.Contains(host, "novelarchive.cc")
 }
 
 // Search queries the catalogue with the server's own search, which falls back

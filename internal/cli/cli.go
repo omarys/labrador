@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -303,16 +304,27 @@ func (a *App) runFetch(ctx context.Context, args []string) error {
 
 	// Find the requested chapter
 	var targetChapter *domain.Chapter
-	if *chapterFlag != "" {
-		targetNum, parseErr := strconv.ParseFloat(*chapterFlag, 64)
-		hasNum := parseErr == nil
-		for _, ch := range chapters {
-			if matchChapter(ch, *chapterFlag, targetNum, hasNum) {
-				targetChapter = &ch
+	// If --url already points directly to a specific chapter, prefer that exact
+	// chapter over numeric/title matching (volume-prefixed titles like "V1C5"
+	// do not parse to their ordinal chapter number).
+	if *urlFlag != "" {
+		for i := range chapters {
+			if matchChapterURL(chapters[i].URL, *urlFlag) {
+				targetChapter = &chapters[i]
 				break
 			}
 		}
-	} else {
+	}
+	if targetChapter == nil && *chapterFlag != "" {
+		targetNum, parseErr := strconv.ParseFloat(*chapterFlag, 64)
+		hasNum := parseErr == nil
+		for i := range chapters {
+			if matchChapter(chapters[i], *chapterFlag, targetNum, hasNum) {
+				targetChapter = &chapters[i]
+				break
+			}
+		}
+	} else if targetChapter == nil {
 		// Default to first chapter if none specified
 		targetChapter = &chapters[0]
 	}
@@ -645,6 +657,27 @@ func (a *App) runSelect(ctx context.Context, args []string) error {
 	return nil
 }
 
+func matchChapterURL(chapterURL, targetURL string) bool {
+	a := strings.TrimRight(strings.TrimSpace(chapterURL), "/")
+	b := strings.TrimRight(strings.TrimSpace(targetURL), "/")
+	if a == "" || b == "" {
+		return false
+	}
+	if strings.EqualFold(a, b) {
+		return true
+	}
+	// Handle domain aliases (e.g. novelarchive.cc vs novelarchive.st):
+	// if both URLs are valid and share the exact same non-empty path + query
+	// (where query is non-empty or path has multiple segments), they refer to
+	// the same chapter.
+	ua, errA := url.Parse(a)
+	ub, errB := url.Parse(b)
+	if errA != nil || errB != nil {
+		return false
+	}
+	return ua.Path == ub.Path && ua.RawQuery == ub.RawQuery && (ua.RawQuery != "" || ua.Path != "")
+}
+
 func matchChapter(ch domain.Chapter, targetStr string, targetNum float64, hasNum bool) bool {
 	if hasNum {
 		if ch.Number != nil && math.Abs(*ch.Number-targetNum) < 0.001 {
@@ -658,7 +691,13 @@ func matchChapter(ch domain.Chapter, targetStr string, targetNum float64, hasNum
 		return true
 	}
 	targetTrimmed := strings.TrimSuffix(targetStr, ".0")
-	return strings.EqualFold(ch.Title, targetTrimmed)
+	if strings.EqualFold(ch.Title, targetTrimmed) {
+		return true
+	}
+	if ch.ID != "" && (strings.EqualFold(ch.ID, targetStr) || strings.EqualFold(ch.ID, targetTrimmed)) {
+		return true
+	}
+	return false
 }
 
 type chapterResultJSON struct {
