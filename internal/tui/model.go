@@ -131,10 +131,11 @@ type Model struct {
 	selectedChapters map[string]bool // chapters queued for download
 
 	// Queue screen state
-	queue         []*QueueItem
-	queueCursor   int
-	isDownloading bool
-	hideCompleted bool
+	queue             []*QueueItem
+	queueCursor       int
+	isDownloading     bool
+	hideCompleted     bool
+	completedQueueIDs map[string]bool
 
 	// Select mode (for Dewey interactive URL resolution)
 	selectMode       bool
@@ -207,6 +208,7 @@ func NewModel(reg *provider.Registry, dl *downloader.Downloader, ctx context.Con
 		downloadedChapters: make(map[string]string),
 		browseSort:         domain.SortPopular,
 		queue:              make([]*QueueItem, 0),
+		completedQueueIDs:  make(map[string]bool),
 		chapterCache:       make(map[string][]domain.Chapter),
 	}
 }
@@ -271,6 +273,8 @@ func NewSelectModel(reg *provider.Registry, dl *downloader.Downloader, ctx conte
 
 type startQueueProcessingMsg struct{}
 
+type queueSyncTickMsg struct{}
+
 func (m *Model) Init() tea.Cmd {
 	var cmds []tea.Cmd
 	if m.isLoading || m.isDownloading {
@@ -280,6 +284,9 @@ func (m *Model) Init() tea.Cmd {
 		cmds = append(cmds, func() tea.Msg {
 			return startQueueProcessingMsg{}
 		})
+	}
+	if !m.selectMode && QueueSyncInterval > 0 {
+		cmds = append(cmds, queueSyncTickCmd())
 	}
 	if m.selectMode && m.textInput.Value() != "" {
 		cmds = append(cmds, m.performSearchCmd(m.textInput.Value()))

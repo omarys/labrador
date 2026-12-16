@@ -231,10 +231,15 @@ func (m *Model) handleTouchBarClick(x int) (tea.Model, tea.Cmd) {
 			for _, it := range m.queue {
 				if it.Status != StatusCompleted {
 					remaining = append(remaining, it)
+				} else {
+					if m.completedQueueIDs == nil {
+						m.completedQueueIDs = make(map[string]bool)
+					}
+					m.completedQueueIDs[it.ID] = true
 				}
 			}
 			m.queue = remaining
-			return m, dumpQueueAsyncCmd(m.queue)
+			return m, dumpQueueAsyncCmd(m.queue, m.completedQueueIDs)
 		} else if x >= 45 {
 			m.screen = m.previousScreen
 		}
@@ -256,8 +261,10 @@ func (m *Model) queueSelectedChapters() (tea.Model, tea.Cmd) {
 	if len(toQueue) > 0 {
 		for _, ch := range toQueue {
 			chKey := chapterKey(ch)
+			id := fmt.Sprintf("%s:%s:%s", m.activeProvider.ID(), m.activeSeries.ID, chKey)
+			delete(m.completedQueueIDs, id)
 			m.queue = append(m.queue, &QueueItem{
-				ID:        fmt.Sprintf("%s:%s:%s", m.activeProvider.ID(), m.activeSeries.ID, chKey),
+				ID:        id,
 				Provider:  m.activeProvider,
 				Series:    m.activeSeries,
 				Chapter:   ch,
@@ -271,7 +278,7 @@ func (m *Model) queueSelectedChapters() (tea.Model, tea.Cmd) {
 		m.selectedChapters = make(map[string]bool)
 
 		nextM, nextCmd := m.startNextDownload()
-		return nextM, tea.Batch(dumpQueueAsyncCmd(m.queue), nextCmd)
+		return nextM, tea.Batch(dumpQueueAsyncCmd(m.queue, m.completedQueueIDs), nextCmd)
 	}
 	return m, nil
 }

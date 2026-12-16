@@ -164,17 +164,43 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				break
 			}
 		}
+		if msg.err == nil {
+			if m.completedQueueIDs == nil {
+				m.completedQueueIDs = make(map[string]bool)
+			}
+			m.completedQueueIDs[msg.itemID] = true
+		}
 		if msg.err == nil && msg.series.ID == m.activeSeries.ID && msg.path != "" {
 			if m.downloadedChapters == nil {
 				m.downloadedChapters = make(map[string]string)
 			}
 			m.downloadedChapters[chapterKey(msg.chapter)] = msg.path
 		}
+		m.SyncPersistedQueue()
 		nextModel, nextCmd := m.startNextDownload()
-		return nextModel, tea.Batch(dumpQueueAsyncCmd(m.queue), nextCmd)
+		return nextModel, tea.Batch(dumpQueueAsyncCmd(m.queue, m.completedQueueIDs), nextCmd)
 
 	case startQueueProcessingMsg:
 		return m.startNextDownload()
+
+	case queueSyncTickMsg:
+		var tickCmds []tea.Cmd
+		if !m.selectMode && QueueSyncInterval > 0 {
+			tickCmds = append(tickCmds, queueSyncTickCmd())
+		}
+		if added := m.SyncPersistedQueue(); added > 0 {
+			wasDownloading := m.isDownloading
+			m.statusMsg = fmt.Sprintf("Picked up %d queued download(s) from another session", added)
+			nextModel, nextCmd := m.startNextDownload()
+			if nextCmd != nil {
+				tickCmds = append(tickCmds, nextCmd)
+			}
+			if !wasDownloading && m.isDownloading {
+				tickCmds = append(tickCmds, m.spinner.Tick)
+			}
+			return nextModel, tea.Batch(tickCmds...)
+		}
+		return m, tea.Batch(tickCmds...)
 
 	case tea.KeyMsg:
 		switch msg.String() {
@@ -639,12 +665,17 @@ func (m *Model) updateQueue(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		for _, item := range m.queue {
 			if item.Status != StatusCompleted {
 				remaining = append(remaining, item)
+			} else {
+				if m.completedQueueIDs == nil {
+					m.completedQueueIDs = make(map[string]bool)
+				}
+				m.completedQueueIDs[item.ID] = true
 			}
 		}
 		m.queue = remaining
 		m.queueCursor = 0
 		m.statusMsg = "Cleared completed downloads"
-		return m, dumpQueueAsyncCmd(m.queue)
+		return m, dumpQueueAsyncCmd(m.queue, m.completedQueueIDs)
 	case "r":
 		// Retry / resume pending or failed downloads
 		resumed := 0
