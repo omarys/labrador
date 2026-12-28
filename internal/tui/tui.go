@@ -4,7 +4,7 @@ import (
 	"context"
 	"sort"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/omarys/labrador/internal/domain"
 	"github.com/omarys/labrador/internal/downloader"
 	"github.com/omarys/labrador/internal/provider"
@@ -18,7 +18,7 @@ func Run(parentCtx context.Context, reg *provider.Registry, dl *downloader.Downl
 	m := NewModel(reg, dl, ctx, cancel)
 	m.LoadPersistedQueue()
 
-	p := tea.NewProgram(&m, tea.WithAltScreen(), tea.WithMouseCellMotion())
+	p := tea.NewProgram(&m)
 	finalModel, err := p.Run()
 	if fm, ok := finalModel.(*Model); ok {
 		_ = fm.DumpQueue()
@@ -42,7 +42,7 @@ func RunSelect(parentCtx context.Context, reg *provider.Registry, dl *downloader
 	defer cancel()
 
 	m := NewSelectModel(reg, dl, ctx, cancel, query, providers)
-	p := tea.NewProgram(&m, tea.WithAltScreen(), tea.WithMouseCellMotion())
+	p := tea.NewProgram(&m)
 	finalModel, err := p.Run()
 	if err != nil {
 		return nil, err
@@ -98,7 +98,7 @@ func RunChapters(parentCtx context.Context, reg *provider.Registry, dl *download
 		m.isLoading = true
 	}
 
-	prog := tea.NewProgram(&m, tea.WithAltScreen(), tea.WithMouseCellMotion())
+	prog := tea.NewProgram(&m)
 	finalModel, err := prog.Run()
 	if fm, ok := finalModel.(*Model); ok {
 		_ = fm.DumpQueue()

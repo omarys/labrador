@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/bubbles/spinner"
-	"github.com/charmbracelet/bubbles/textinput"
-	tea "github.com/charmbracelet/bubbletea"
+	"charm.land/bubbles/v2/spinner"
+	"charm.land/bubbles/v2/textinput"
+	tea "charm.land/bubbletea/v2"
 	"github.com/omarys/labrador/internal/domain"
 	"github.com/omarys/labrador/internal/downloader"
 	"github.com/omarys/labrador/internal/provider"
@@ -148,8 +148,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case queueDownloadFinishedMsg:
+		found := false
 		for _, item := range m.queue {
 			if item.ID == msg.itemID {
+				found = true
+				item.cancelFunc = nil
 				if msg.err != nil {
 					item.Status = StatusFailed
 					item.ErrorMessage = msg.err.Error()
@@ -164,13 +167,13 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				break
 			}
 		}
-		if msg.err == nil {
+		if found && msg.err == nil {
 			if m.completedQueueIDs == nil {
 				m.completedQueueIDs = make(map[string]bool)
 			}
 			m.completedQueueIDs[msg.itemID] = true
 		}
-		if msg.err == nil && msg.series.ID == m.activeSeries.ID && msg.path != "" {
+		if found && msg.err == nil && msg.series.ID == m.activeSeries.ID && msg.path != "" {
 			if m.downloadedChapters == nil {
 				m.downloadedChapters = make(map[string]string)
 			}
@@ -202,7 +205,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, tea.Batch(tickCmds...)
 
-	case tea.KeyMsg:
+	case tea.KeyPressMsg:
 		switch msg.String() {
 		case "ctrl+c":
 			if m.cancelFunc != nil {
@@ -309,7 +312,7 @@ func (m *Model) handleBack() (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m *Model) updateProviders(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m *Model) updateProviders(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "j", "J", "down", "ctrl+n":
 		if m.providerCursor < len(m.providers)-1 {
@@ -368,7 +371,7 @@ func (m *Model) updateProviders(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m *Model) updateSearchBrowse(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m *Model) updateSearchBrowse(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	// If search input is focused (INSERT MODE):
 	if m.textInput.Focused() {
 		switch msg.String() {
@@ -545,7 +548,7 @@ func (m *Model) updateSearchBrowse(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m *Model) updateChapters(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m *Model) updateChapters(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "j", "J", "down", "ctrl+n":
 		if m.chapterCursor < len(m.chapters)-1 {
@@ -624,7 +627,7 @@ func (m *Model) updateChapters(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m *Model) updateQueue(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m *Model) updateQueue(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	visible := m.filteredQueue()
 
 	switch msg.String() {
@@ -676,6 +679,16 @@ func (m *Model) updateQueue(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.queueCursor = 0
 		m.statusMsg = "Cleared completed downloads"
 		return m, dumpQueueAsyncCmd(m.queue, m.completedQueueIDs)
+	case "x", "delete", "backspace":
+		if len(visible) == 0 || m.queueCursor < 0 || m.queueCursor >= len(visible) {
+			return m, nil
+		}
+		return m.cancelQueueItem(visible[m.queueCursor])
+	case "X":
+		if len(visible) == 0 || m.queueCursor < 0 || m.queueCursor >= len(visible) {
+			return m, nil
+		}
+		return m.cancelQueueSeries(visible[m.queueCursor])
 	case "r":
 		// Retry / resume pending or failed downloads
 		resumed := 0
@@ -690,6 +703,97 @@ func (m *Model) updateQueue(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.startNextDownload()
 	}
 	return m, nil
+}
+
+func sameQueueSeries(a, b *QueueItem) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	if a.Provider != nil && b.Provider != nil && a.Provider.ID() != b.Provider.ID() {
+		return false
+	}
+	if a.Series.ID != "" && b.Series.ID != "" {
+		return a.Series.ID == b.Series.ID
+	}
+	if a.Series.URL != "" && b.Series.URL != "" {
+		return a.Series.URL == b.Series.URL
+	}
+	return a.Series.Title == b.Series.Title
+}
+
+func (m *Model) cancelQueueItem(target *QueueItem) (tea.Model, tea.Cmd) {
+	if target == nil {
+		return m, nil
+	}
+	if target.Status == StatusCompleted {
+		m.statusMsg = "Chapter already completed (press 'c' to clear completed)"
+		return m, nil
+	}
+
+	if target.cancelFunc != nil {
+		target.cancelFunc()
+		target.cancelFunc = nil
+	}
+	if m.completedQueueIDs == nil {
+		m.completedQueueIDs = make(map[string]bool)
+	}
+	m.completedQueueIDs[target.ID] = true
+
+	remaining := make([]*QueueItem, 0, len(m.queue))
+	for _, item := range m.queue {
+		if item.ID != target.ID {
+			remaining = append(remaining, item)
+		}
+	}
+	m.queue = remaining
+	if visLen := len(m.filteredQueue()); visLen == 0 {
+		m.queueCursor = 0
+	} else if m.queueCursor >= visLen {
+		m.queueCursor = visLen - 1
+	}
+
+	m.statusMsg = fmt.Sprintf("Cancelled: %s (%s)", target.Chapter.Title, target.Series.Title)
+	nextModel, nextCmd := m.startNextDownload()
+	return nextModel, tea.Batch(dumpQueueAsyncCmd(m.queue, m.completedQueueIDs), nextCmd)
+}
+
+func (m *Model) cancelQueueSeries(target *QueueItem) (tea.Model, tea.Cmd) {
+	if target == nil {
+		return m, nil
+	}
+	if m.completedQueueIDs == nil {
+		m.completedQueueIDs = make(map[string]bool)
+	}
+
+	cancelled := 0
+	remaining := make([]*QueueItem, 0, len(m.queue))
+	for _, item := range m.queue {
+		if sameQueueSeries(item, target) && item.Status != StatusCompleted {
+			if item.cancelFunc != nil {
+				item.cancelFunc()
+				item.cancelFunc = nil
+			}
+			m.completedQueueIDs[item.ID] = true
+			cancelled++
+			continue
+		}
+		remaining = append(remaining, item)
+	}
+	if cancelled == 0 {
+		m.statusMsg = fmt.Sprintf("No pending downloads to cancel for %s", target.Series.Title)
+		return m, nil
+	}
+
+	m.queue = remaining
+	if visLen := len(m.filteredQueue()); visLen == 0 {
+		m.queueCursor = 0
+	} else if m.queueCursor >= visLen {
+		m.queueCursor = visLen - 1
+	}
+
+	m.statusMsg = fmt.Sprintf("Cancelled %d download(s) for %s", cancelled, target.Series.Title)
+	nextModel, nextCmd := m.startNextDownload()
+	return nextModel, tea.Batch(dumpQueueAsyncCmd(m.queue, m.completedQueueIDs), nextCmd)
 }
 
 func (m *Model) startNextDownload() (tea.Model, tea.Cmd) {
@@ -707,9 +811,12 @@ func (m *Model) startNextDownload() (tea.Model, tea.Cmd) {
 			limit := m.downloader.ProviderWorkersFor(item.Provider)
 			if activePerProvider[provID] < limit {
 				item.Status = StatusDownloading
+				itemCtx, itemCancel := context.WithCancel(m.ctx)
+				item.cancelFunc = itemCancel
 				activePerProvider[provID]++
 				targetItem := item
 				cmds = append(cmds, func() tea.Msg {
+					defer itemCancel()
 					outputDir := targetItem.OutputDir
 					if outputDir == "" {
 						outputDir = m.outputDir
@@ -719,7 +826,7 @@ func (m *Model) startNextDownload() (tea.Model, tea.Cmd) {
 						seriesDir = m.seriesDir
 					}
 					res, err := m.downloader.DownloadChapter(
-						m.ctx,
+						itemCtx,
 						targetItem.Provider,
 						targetItem.Series,
 						targetItem.Chapter,

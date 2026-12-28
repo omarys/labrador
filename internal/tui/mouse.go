@@ -4,58 +4,59 @@ import (
 	"fmt"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/omarys/labrador/internal/domain"
 )
 
 // handleMouse processes touch taps, clicks, and scroll wheel events from foot and other modern terminals.
-func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
-	switch msg.Button {
-	case tea.MouseButtonWheelUp:
-		switch m.screen {
-		case screenProviders:
-			if m.providerCursor > 0 {
-				m.providerCursor--
+func (m *Model) handleMouse(raw tea.MouseMsg) (tea.Model, tea.Cmd) {
+	switch msg := raw.(type) {
+	case tea.MouseWheelMsg:
+		switch msg.Button {
+		case tea.MouseWheelUp:
+			switch m.screen {
+			case screenProviders:
+				if m.providerCursor > 0 {
+					m.providerCursor--
+				}
+			case screenSearch, screenBrowse:
+				if m.searchCursor > 0 {
+					m.searchCursor--
+				}
+			case screenChapters:
+				if m.chapterCursor > 0 {
+					m.chapterCursor--
+				}
+			case screenQueue:
+				if m.queueCursor > 0 {
+					m.queueCursor--
+				}
 			}
-		case screenSearch, screenBrowse:
-			if m.searchCursor > 0 {
-				m.searchCursor--
-			}
-		case screenChapters:
-			if m.chapterCursor > 0 {
-				m.chapterCursor--
-			}
-		case screenQueue:
-			if m.queueCursor > 0 {
-				m.queueCursor--
+		case tea.MouseWheelDown:
+			switch m.screen {
+			case screenProviders:
+				if m.providerCursor < len(m.providers)-1 {
+					m.providerCursor++
+				}
+			case screenSearch, screenBrowse:
+				if m.searchCursor < len(m.searchResults)-1 {
+					m.searchCursor++
+				}
+			case screenChapters:
+				if m.chapterCursor < len(m.chapters)-1 {
+					m.chapterCursor++
+				}
+			case screenQueue:
+				visible := m.filteredQueue()
+				if m.queueCursor < len(visible)-1 {
+					m.queueCursor++
+				}
 			}
 		}
 		return m, nil
 
-	case tea.MouseButtonWheelDown:
-		switch m.screen {
-		case screenProviders:
-			if m.providerCursor < len(m.providers)-1 {
-				m.providerCursor++
-			}
-		case screenSearch, screenBrowse:
-			if m.searchCursor < len(m.searchResults)-1 {
-				m.searchCursor++
-			}
-		case screenChapters:
-			if m.chapterCursor < len(m.chapters)-1 {
-				m.chapterCursor++
-			}
-		case screenQueue:
-			visible := m.filteredQueue()
-			if m.queueCursor < len(visible)-1 {
-				m.queueCursor++
-			}
-		}
-		return m, nil
-
-	case tea.MouseButtonLeft:
-		if msg.Action != tea.MouseActionPress {
+	case tea.MouseClickMsg:
+		if msg.Button != tea.MouseLeft {
 			return m, nil
 		}
 

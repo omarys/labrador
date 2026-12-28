@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/omarys/labrador/internal/domain"
 	"github.com/omarys/labrador/internal/downloader"
 	"github.com/omarys/labrador/internal/provider"
@@ -46,28 +46,28 @@ func TestTUI_QueueWorkflow(t *testing.T) {
 	m := tui.NewModel(reg, dl, ctx, cancel)
 
 	// Open dummy provider
-	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	updated, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	mod := updated.(*tui.Model)
 
 	// Search
-	updated, _ = mod.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	updated, _ = mod.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	mod = updated.(*tui.Model)
 
 	// Press 'Q' from anywhere opens Queue screen
-	updated, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'Q'}})
+	updated, _ = mod.Update(tea.KeyPressMsg{Code: 'Q', Text: "Q"})
 	mod = updated.(*tui.Model)
 
-	viewStr := mod.View()
+	viewStr := mod.View().Content
 	if viewStr == "" {
 		t.Errorf("expected view output, got empty")
 	}
 
 	// Press 'f' toggles filter
-	updated, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'f'}})
+	updated, _ = mod.Update(tea.KeyPressMsg{Code: 'f', Text: "f"})
 	mod = updated.(*tui.Model)
 
 	// Press 'Esc' returns from Queue screen
-	_, _ = mod.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	_, _ = mod.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
 }
 
 func TestTUI_QueueNavigationAndPersistence(t *testing.T) {
@@ -90,14 +90,14 @@ func TestTUI_QueueNavigationAndPersistence(t *testing.T) {
 	}
 
 	// Open queue screen and test g / G navigation
-	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'Q'}})
+	updated, _ := m.Update(tea.KeyPressMsg{Code: 'Q', Text: "Q"})
 	mod := updated.(*tui.Model)
 
 	// Jump to top 'g' and bottom 'G'
-	updated, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'g'}})
+	updated, _ = mod.Update(tea.KeyPressMsg{Code: 'g', Text: "g"})
 	mod = updated.(*tui.Model)
 
-	_, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'G'}})
+	_, _ = mod.Update(tea.KeyPressMsg{Code: 'G', Text: "G"})
 }
 
 func TestTUI_SearchVimMode(t *testing.T) {
@@ -111,49 +111,49 @@ func TestTUI_SearchVimMode(t *testing.T) {
 	m := tui.NewModel(reg, dl, ctx, cancel)
 
 	// 1. Enter provider screen -> enter search screen
-	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	updated, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	mod := updated.(*tui.Model)
 
 	// In search screen, starts in Normal mode
-	viewNormal := mod.View()
+	viewNormal := mod.View().Content
 	if !strings.Contains(viewNormal, "[NORMAL]") {
 		t.Errorf("expected [NORMAL] mode indicator in view, got: %s", viewNormal)
 	}
 
 	// 2. Press 'i' to enter Insert mode
-	updated, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'i'}})
+	updated, _ = mod.Update(tea.KeyPressMsg{Code: 'i', Text: "i"})
 	mod = updated.(*tui.Model)
 
-	viewInsert := mod.View()
+	viewInsert := mod.View().Content
 	if !strings.Contains(viewInsert, "[INSERT]") {
 		t.Errorf("expected [INSERT] mode indicator in view, got: %s", viewInsert)
 	}
 
 	// 3. Type letters including 'j', 'Q', 'q' in Insert mode -> they should not trigger shortcuts
 	for _, r := range []rune{'j', 'u', 'j', 'u', 't', 's', 'u', 'Q', 'q'} {
-		updated, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		updated, _ = mod.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
 		mod = updated.(*tui.Model)
 	}
 
-	viewWithQuery := mod.View()
+	viewWithQuery := mod.View().Content
 	if !strings.Contains(viewWithQuery, "jujutsuQq") {
 		t.Errorf("expected query text to contain 'jujutsuQq', got: %s", viewWithQuery)
 	}
 
 	// 4. Press 'Esc' to exit Insert mode back to Normal mode
-	updated, _ = mod.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	updated, _ = mod.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
 	mod = updated.(*tui.Model)
 
-	viewBackToNormal := mod.View()
+	viewBackToNormal := mod.View().Content
 	if !strings.Contains(viewBackToNormal, "[NORMAL]") {
 		t.Errorf("expected [NORMAL] mode after Esc, got: %s", viewBackToNormal)
 	}
 
 	// 5. Press 'I' (capital I) -> clears query and enters Insert mode
-	updated, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'I'}})
+	updated, _ = mod.Update(tea.KeyPressMsg{Code: 'I', Text: "I"})
 	mod = updated.(*tui.Model)
 
-	viewClearedInsert := mod.View()
+	viewClearedInsert := mod.View().Content
 	if !strings.Contains(viewClearedInsert, "[INSERT]") {
 		t.Errorf("expected [INSERT] mode after capital I, got: %s", viewClearedInsert)
 	}
@@ -162,14 +162,14 @@ func TestTUI_SearchVimMode(t *testing.T) {
 	}
 
 	// 6. Press 'Esc' to exit Insert mode
-	updated, _ = mod.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	updated, _ = mod.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
 	mod = updated.(*tui.Model)
 
 	// 7. Additional 'Esc' returns to provider select screen
-	updated, _ = mod.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	updated, _ = mod.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
 	mod = updated.(*tui.Model)
 
-	viewProviders := mod.View()
+	viewProviders := mod.View().Content
 	if !strings.Contains(viewProviders, "Select provider(s)") {
 		t.Errorf("expected provider selection screen after second Esc, got: %s", viewProviders)
 	}
@@ -219,15 +219,15 @@ func newBrowseModel(t *testing.T, prov provider.Provider) *tui.Model {
 
 	m := tui.NewModel(reg, downloader.New(nil), ctx, cancel)
 
-	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	updated, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	mod := updated.(*tui.Model)
 
-	updated, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'l'}})
+	updated, _ = mod.Update(tea.KeyPressMsg{Code: 'l', Text: "l"})
 	return updated.(*tui.Model)
 }
 
 func pressRune(mod *tui.Model, r rune) (*tui.Model, tea.Cmd) {
-	updated, cmd := mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	updated, cmd := mod.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
 	return updated.(*tui.Model), cmd
 }
 
@@ -310,13 +310,13 @@ func TestTUI_TagPickerSelectsAndClearsFilter(t *testing.T) {
 	// 't' fetches the tag list, whose result opens the picker.
 	mod, cmd := pressRune(mod, 't')
 	mod = runCmd(t, mod, cmd)
-	if view := mod.View(); !strings.Contains(view, "Select a tag") {
+	if view := mod.View().Content; !strings.Contains(view, "Select a tag") {
 		t.Fatalf("expected tag picker after fetch, got: %s", view)
 	}
 
 	// Esc closes the overlay instead of navigating back a screen.
-	mod, _ = updateMsg(mod, tea.KeyMsg{Type: tea.KeyEsc})
-	view := mod.View()
+	mod, _ = updateMsg(mod, tea.KeyPressMsg{Code: tea.KeyEscape})
+	view := mod.View().Content
 	if strings.Contains(view, "Select a tag") {
 		t.Errorf("expected picker closed after Esc, got: %s", view)
 	}
@@ -330,13 +330,13 @@ func TestTUI_TagPickerSelectsAndClearsFilter(t *testing.T) {
 		t.Fatalf("expected cached tags, got a fetch command")
 	}
 	mod, _ = pressRune(mod, 'j')
-	mod, cmd = updateMsg(mod, tea.KeyMsg{Type: tea.KeyEnter})
+	mod, cmd = updateMsg(mod, tea.KeyPressMsg{Code: tea.KeyEnter})
 	mod = runCmd(t, mod, cmd)
 
 	if prov.lastBrowse.Tag == nil || prov.lastBrowse.Tag.ID != "fantasy" {
 		t.Fatalf("expected tag filter fantasy, got %+v", prov.lastBrowse.Tag)
 	}
-	view = mod.View()
+	view = mod.View().Content
 	if strings.Contains(view, "Select a tag") {
 		t.Errorf("expected picker closed after selection, got: %s", view)
 	}
@@ -350,7 +350,7 @@ func TestTUI_TagPickerSelectsAndClearsFilter(t *testing.T) {
 	if prov.lastBrowse.Tag != nil {
 		t.Errorf("expected cleared tag filter, got %+v", prov.lastBrowse.Tag)
 	}
-	if view := mod.View(); !strings.Contains(view, "Tag: all") {
+	if view := mod.View().Content; !strings.Contains(view, "Tag: all") {
 		t.Errorf("expected header to show all genres, got: %s", view)
 	}
 }
@@ -370,7 +370,7 @@ func TestTUI_BrowseCommandForwardsActiveTag(t *testing.T) {
 	mod, cmd := pressRune(mod, 't')
 	mod = runCmd(t, mod, cmd)
 	mod, _ = pressRune(mod, 'j')
-	mod, cmd = updateMsg(mod, tea.KeyMsg{Type: tea.KeyEnter})
+	mod, cmd = updateMsg(mod, tea.KeyPressMsg{Code: tea.KeyEnter})
 	mod = runCmd(t, mod, cmd)
 
 	if prov.lastBrowse.Tag == nil || prov.lastBrowse.Tag.ID != "fantasy" {
@@ -400,7 +400,7 @@ func TestTUI_SelectModeStartsOnProviderScreen(t *testing.T) {
 	// provider screen even though it is supplied up front.
 	m := tui.NewSelectModel(reg, dl, ctx, cancel, "Series 1", []string{"dummy"})
 
-	view := m.View()
+	view := m.View().Content
 	if !strings.Contains(view, "Select provider(s)") {
 		t.Fatalf("select mode should open on the provider screen, got:\n%s", view)
 	}
@@ -420,22 +420,22 @@ func TestTUI_SelectModeEscReturnsToProvidersInsteadOfQuitting(t *testing.T) {
 	m := tui.NewSelectModel(reg, dl, ctx, cancel, "", []string{"dummy"})
 
 	// Providers -> search (no query, so nothing is dispatched).
-	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	updated, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	mod := updated.(*tui.Model)
-	if strings.Contains(mod.View(), "Select provider(s)") {
+	if strings.Contains(mod.View().Content, "Select provider(s)") {
 		t.Fatalf("expected to leave the provider screen on enter")
 	}
 
 	// Esc must step back to the provider screen, not quit select mode.
-	updated, cmd := mod.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	updated, cmd := mod.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
 	mod = updated.(*tui.Model)
 	if cmd != nil {
 		if _, quit := cmd().(tea.QuitMsg); quit {
 			t.Fatalf("esc from the search screen must go back to providers, not quit")
 		}
 	}
-	if !strings.Contains(mod.View(), "Select provider(s)") {
-		t.Fatalf("expected provider screen after esc, got:\n%s", mod.View())
+	if !strings.Contains(mod.View().Content, "Select provider(s)") {
+		t.Fatalf("expected provider screen after esc, got:\n%s", mod.View().Content)
 	}
 }
 
@@ -493,11 +493,11 @@ func TestTUI_QueueRespectsProviderMaxConcurrentDownloads(t *testing.T) {
 
 	m := tui.NewModel(reg, downloader.New(nil), ctx, cancel)
 	// Open provider -> switch to Browse tab -> load series.
-	mod, _ := updateMsg(&m, tea.KeyMsg{Type: tea.KeyEnter})
+	mod, _ := updateMsg(&m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	mod, cmd := pressRune(mod, 'l')
 	mod = runCmd(t, mod, cmd)
 	// Open first series -> load chapters.
-	mod, cmd = updateMsg(mod, tea.KeyMsg{Type: tea.KeyEnter})
+	mod, cmd = updateMsg(mod, tea.KeyPressMsg{Code: tea.KeyEnter})
 	mod = runCmd(t, mod, cmd)
 	// Select all chapters and queue downloads.
 	mod, _ = pressRune(mod, 'a')
@@ -505,7 +505,7 @@ func TestTUI_QueueRespectsProviderMaxConcurrentDownloads(t *testing.T) {
 	// Switch to Queue screen and inspect counts without executing download cmds.
 	mod, _ = pressRune(mod, 'Q')
 
-	view := mod.View()
+	view := mod.View().Content
 	if !strings.Contains(view, "2 queued") || !strings.Contains(view, "1 downloading") {
 		t.Fatalf("expected 1 downloading and 2 queued for single-worker provider, got:\n%s", view)
 	}

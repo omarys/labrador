@@ -5,7 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/omarys/labrador/internal/domain"
 	"github.com/omarys/labrador/internal/downloader"
 	"github.com/omarys/labrador/internal/provider"
@@ -18,7 +19,7 @@ func chapterKey(ch domain.Chapter) string {
 	return ch.URL
 }
 
-func (m *Model) View() string {
+func (m *Model) View() tea.View {
 	var b strings.Builder
 
 	// Header Banner
@@ -69,7 +70,10 @@ func (m *Model) View() string {
 			out = strings.Join(lines[:m.height], "\n")
 		}
 	}
-	return out
+	v := tea.NewView(out)
+	v.AltScreen = true
+	v.MouseMode = tea.MouseModeCellMotion
+	return v
 }
 
 func (m *Model) viewProviders() string {
@@ -757,7 +761,7 @@ func (m *Model) viewQueue() string {
 		rightWidth := m.width - listWidth - 5
 		rightPane := m.renderQueueDetails(visible, rightWidth)
 		s.WriteString(lipgloss.JoinHorizontal(lipgloss.Top, listBuilder.String(), "  ", rightPane))
-		s.WriteString("\n\n" + subtitleStyle.Render("j/k: navigate • g/G: top/bottom • ctrl+d/u: half-page • r: resume • f: filter • c: clear • Esc/Q: back"))
+		s.WriteString("\n\n" + subtitleStyle.Render("j/k: navigate • x: cancel chapter • X: cancel series • r: resume • f: filter • c: clear • Esc/Q: back"))
 	} else {
 		s.WriteString(listBuilder.String())
 		s.WriteString(m.renderTouchBar([]string{"[ 🔄 Resume ]", "[ 👁 Filter ]", "[ 🧹 Clear ]", "[ ✖ Back ]"}))

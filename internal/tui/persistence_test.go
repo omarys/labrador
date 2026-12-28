@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/omarys/labrador/internal/domain"
 	"github.com/omarys/labrador/internal/downloader"
 	"github.com/omarys/labrador/internal/provider"
@@ -166,5 +167,118 @@ func TestCrossInstanceQueueSync_DumpPreservesUnseenExternalItems(t *testing.T) {
 	}
 	if _, err := os.Stat(getCacheFilePath()); !os.IsNotExist(err) {
 		t.Fatalf("expected queue.json to be removed after all items completed, stat err = %v", err)
+	}
+}
+
+func TestQueueCancelSingleChapter(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+
+	prov := &stubTextProvider{id: "novel", name: "Novel"}
+	reg := provider.NewRegistry()
+	_ = reg.Register(prov)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m := NewModel(reg, downloader.New(nil), ctx, cancel)
+	m.screen = screenQueue
+
+	cancelledCh1 := false
+	m.queue = []*QueueItem{
+		{
+			ID:         "novel:s1:c1",
+			Provider:   prov,
+			Series:     domain.Series{ID: "s1", Title: "Series A"},
+			Chapter:    domain.Chapter{ID: "c1", Title: "Chapter 1"},
+			Status:     StatusDownloading,
+			cancelFunc: func() { cancelledCh1 = true },
+		},
+		{
+			ID:       "novel:s1:c2",
+			Provider: prov,
+			Series:   domain.Series{ID: "s1", Title: "Series A"},
+			Chapter:  domain.Chapter{ID: "c2", Title: "Chapter 2"},
+			Status:   StatusQueued,
+		},
+	}
+	m.queueCursor = 0
+
+	// Press 'x' to cancel the downloading chapter 1.
+	next, _ := m.Update(tea.KeyPressMsg{Code: 'x', Text: "x"})
+	got := next.(*Model)
+	if !cancelledCh1 {
+		t.Fatalf("expected in-flight chapter cancelFunc to be called")
+	}
+	if len(got.queue) != 1 || got.queue[0].ID != "novel:s1:c2" {
+		t.Fatalf("expected only chapter 2 to remain, got %+v", got.queue)
+	}
+	if !got.completedQueueIDs["novel:s1:c1"] {
+		t.Fatalf("expected cancelled chapter ID to be recorded in completedQueueIDs")
+	}
+	// Freed worker slot should immediately start chapter 2.
+	if got.queue[0].Status != StatusDownloading {
+		t.Fatalf("expected chapter 2 to start downloading after slot freed, got %s", got.queue[0].Status)
+	}
+}
+
+func TestQueueCancelBySeries(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+
+	prov := &stubTextProvider{id: "novel", name: "Novel"}
+	reg := provider.NewRegistry()
+	_ = reg.Register(prov)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m := NewModel(reg, downloader.New(nil), ctx, cancel)
+	m.screen = screenQueue
+
+	cancelledInFlight := false
+	m.queue = []*QueueItem{
+		{
+			ID:       "novel:s1:c0",
+			Provider: prov,
+			Series:   domain.Series{ID: "s1", Title: "Series A"},
+			Chapter:  domain.Chapter{ID: "c0", Title: "Chapter 0"},
+			Status:   StatusCompleted,
+		},
+		{
+			ID:         "novel:s1:c1",
+			Provider:   prov,
+			Series:     domain.Series{ID: "s1", Title: "Series A"},
+			Chapter:    domain.Chapter{ID: "c1", Title: "Chapter 1"},
+			Status:     StatusDownloading,
+			cancelFunc: func() { cancelledInFlight = true },
+		},
+		{
+			ID:       "novel:s1:c2",
+			Provider: prov,
+			Series:   domain.Series{ID: "s1", Title: "Series A"},
+			Chapter:  domain.Chapter{ID: "c2", Title: "Chapter 2"},
+			Status:   StatusQueued,
+		},
+		{
+			ID:       "novel:s2:c1",
+			Provider: prov,
+			Series:   domain.Series{ID: "s2", Title: "Series B"},
+			Chapter:  domain.Chapter{ID: "c1", Title: "Chapter 1"},
+			Status:   StatusQueued,
+		},
+	}
+	m.queueCursor = 2 // highlighted on Series A Chapter 2
+
+	// Press 'X' to cancel all pending/in-flight downloads for Series A.
+	next, _ := m.Update(tea.KeyPressMsg{Code: 'X', Text: "X"})
+	got := next.(*Model)
+	if !cancelledInFlight {
+		t.Fatalf("expected in-flight download for Series A to be cancelled")
+	}
+	if len(got.queue) != 2 {
+		t.Fatalf("expected Series A completed + Series B queued to remain, got %d items", len(got.queue))
+	}
+	if got.queue[0].ID != "novel:s1:c0" || got.queue[1].ID != "novel:s2:c1" {
+		t.Fatalf("unexpected remaining items: %s, %s", got.queue[0].ID, got.queue[1].ID)
+	}
+	if got.queue[1].Status != StatusDownloading {
+		t.Fatalf("expected Series B Chapter 1 to start downloading, got %s", got.queue[1].Status)
 	}
 }
