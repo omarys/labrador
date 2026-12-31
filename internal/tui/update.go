@@ -218,9 +218,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if !m.textInput.Focused() {
 				// Toggle into/out of Download Queue screen
 				if m.screen != screenQueue {
-					m.previousScreen = m.screen
-					m.screen = screenQueue
-					m.queueCursor = 0
+					m.openQueueScreen()
 				} else {
 					m.screen = m.previousScreen
 				}
@@ -233,11 +231,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return m, tea.Quit
 				}
 				if m.screen == screenProviders {
-					if m.cancelFunc != nil {
-						m.cancelFunc()
-					}
-					_ = m.DumpQueue()
-					return m, tea.Quit
+					return m.quitApp()
 				}
 				if m.screen == screenQueue {
 					m.screen = m.previousScreen
@@ -322,51 +316,60 @@ func (m *Model) updateProviders(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.providerCursor > 0 {
 			m.providerCursor--
 		}
-	case " ":
+	case "space", " ":
 		// Toggle multi-selection
-		if len(m.providers) > 0 {
-			p := m.providers[m.providerCursor]
-			m.selectedProviders[p.ID()] = !m.selectedProviders[p.ID()]
-		}
+		m.toggleProviderAt(m.providerCursor)
 	case "enter":
-		if len(m.providers) == 0 {
-			return m, nil
-		}
+		return m.confirmProviders()
+	}
+	return m, nil
+}
 
-		// Count selected
-		var selected []provider.Provider
-		for _, p := range m.providers {
-			if m.selectedProviders[p.ID()] {
-				selected = append(selected, p)
-			}
-		}
+func (m *Model) toggleProviderAt(idx int) {
+	if idx < 0 || idx >= len(m.providers) {
+		return
+	}
+	p := m.providers[idx]
+	m.selectedProviders[p.ID()] = !m.selectedProviders[p.ID()]
+}
 
-		if len(selected) > 1 {
-			// Multi-provider: go directly to unified search
-			m.activeProvider = nil
-		} else if len(selected) == 1 {
-			// Single provider: open tabbed view for the one the user checked
-			m.activeProvider = selected[0]
-		} else {
-			// Nothing checked: fall back to the provider under the cursor
-			m.activeProvider = m.providers[m.providerCursor]
-		}
-
-		m.screen = screenSearch
-		if m.activeProvider != nil {
-			m.activeTab = tabSearch
-		}
-		m.textInput.Blur()
-
-		// Select mode arrives with a pre-filled query (`select --query`), so the
-		// user only picks providers here and the search starts immediately.
-		if m.selectMode {
-			if q := strings.TrimSpace(m.textInput.Value()); q != "" {
-				m.isLoading = true
-				return m, m.performSearchCmd(q)
-			}
-		}
+func (m *Model) confirmProviders() (tea.Model, tea.Cmd) {
+	if len(m.providers) == 0 {
 		return m, nil
+	}
+
+	// Count selected
+	var selected []provider.Provider
+	for _, p := range m.providers {
+		if m.selectedProviders[p.ID()] {
+			selected = append(selected, p)
+		}
+	}
+
+	if len(selected) > 1 {
+		// Multi-provider: go directly to unified search
+		m.activeProvider = nil
+	} else if len(selected) == 1 {
+		// Single provider: open tabbed view for the one the user checked
+		m.activeProvider = selected[0]
+	} else {
+		// Nothing checked: fall back to the provider under the cursor
+		m.activeProvider = m.providers[m.providerCursor]
+	}
+
+	m.screen = screenSearch
+	if m.activeProvider != nil {
+		m.activeTab = tabSearch
+	}
+	m.textInput.Blur()
+
+	// Select mode arrives with a pre-filled query (`select --query`), so the
+	// user only picks providers here and the search starts immediately.
+	if m.selectMode {
+		if q := strings.TrimSpace(m.textInput.Value()); q != "" {
+			m.isLoading = true
+			return m, m.performSearchCmd(q)
+		}
 	}
 	return m, nil
 }
@@ -405,17 +408,9 @@ func (m *Model) updateSearchBrowse(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				m.tagCursor--
 			}
 		case "enter":
-			if len(m.tags) > 0 {
-				m.activeTag = &m.tags[m.tagCursor]
-				m.tagPickerOpen = false
-				m.isLoading = true
-				return m, m.performBrowseCmd()
-			}
+			return m.applyTagAt(m.tagCursor)
 		case "a":
-			m.activeTag = nil
-			m.tagPickerOpen = false
-			m.isLoading = true
-			return m, m.performBrowseCmd()
+			return m.clearActiveTag()
 		}
 		return m, nil
 	}
@@ -444,28 +439,18 @@ func (m *Model) updateSearchBrowse(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "tab":
 		if m.activeProvider != nil && m.activeProvider.Capabilities().CanBrowse {
 			if m.activeTab == tabSearch {
-				m.activeTab = tabBrowse
-				m.screen = screenBrowse
-				m.isLoading = true
-				return m, m.performBrowseCmd()
+				return m.switchToBrowseTab()
 			}
-			m.activeTab = tabSearch
-			m.screen = screenSearch
-			return m, nil
+			return m.switchToSearchTab()
 		}
 
 	case "h", "left", "1":
 		if m.activeProvider != nil && m.activeTab == tabBrowse {
-			m.activeTab = tabSearch
-			m.screen = screenSearch
-			return m, nil
+			return m.switchToSearchTab()
 		}
 	case "l", "right", "2":
 		if m.activeProvider != nil && m.activeProvider.Capabilities().CanBrowse && m.activeTab == tabSearch {
-			m.activeTab = tabBrowse
-			m.screen = screenBrowse
-			m.isLoading = true
-			return m, m.performBrowseCmd()
+			return m.switchToBrowseTab()
 		}
 	case "s":
 		// Cycle through the sorts the active provider supports
@@ -478,21 +463,13 @@ func (m *Model) updateSearchBrowse(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "t":
 		// Open the genre picker, fetching the provider's tag list on first use
 		if m.activeTab == tabBrowse && m.activeProvider != nil && m.activeProvider.Capabilities().HasTags {
-			if cached, ok := m.tagsCache[m.activeProvider.ID()]; ok {
-				m.tags = cached
-				m.tagCursor = 0
-				m.tagPickerOpen = true
-				return m, nil
-			}
-			return m, m.fetchTagsCmd(m.activeProvider)
+			return m.openTagPicker()
 		}
 
 	case "a":
 		// Quick "all genres" shortcut while a tag filter is applied
 		if m.activeTab == tabBrowse && m.activeTag != nil {
-			m.activeTag = nil
-			m.isLoading = true
-			return m, m.performBrowseCmd()
+			return m.clearActiveTag()
 		}
 
 	case "j", "J", "down", "ctrl+n":
@@ -522,30 +499,103 @@ func (m *Model) updateSearchBrowse(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "ctrl+b", "pgup":
 		m.searchCursor = max(0, m.searchCursor-14)
 	case "enter":
-		if len(m.searchResults) > 0 {
-			selected := m.searchResults[m.searchCursor]
-			if m.selectMode {
-				m.selectedURL = selected.Series.URL
-				m.selectedSeries = &selected.Series
-				if selected.Provider != nil {
-					m.selectedProvider = selected.Provider.Name()
-				}
-				if m.searchCancel != nil {
-					m.searchCancel()
-				}
-				if m.cancelFunc != nil {
-					m.cancelFunc()
-				}
-				return m, tea.Quit
-			}
-			m.activeSeries = selected.Series
-			m.activeProvider = selected.Provider
-			m.screen = screenChapters
-			m.isLoading = true
-			return m, m.fetchChaptersCmd(selected.Provider, selected.Series)
-		}
+		return m.openSeriesAt(m.searchCursor)
 	}
 	return m, nil
+}
+
+func (m *Model) openQueueScreen() {
+	if m.screen != screenQueue {
+		m.previousScreen = m.screen
+		m.screen = screenQueue
+		m.queueCursor = 0
+	}
+}
+
+func (m *Model) quitApp() (tea.Model, tea.Cmd) {
+	if m.cancelFunc != nil {
+		m.cancelFunc()
+	}
+	if !m.selectMode {
+		_ = m.DumpQueue()
+	}
+	return m, tea.Quit
+}
+
+func (m *Model) switchToSearchTab() (tea.Model, tea.Cmd) {
+	m.tagPickerOpen = false
+	m.activeTab = tabSearch
+	m.screen = screenSearch
+	return m, nil
+}
+
+func (m *Model) switchToBrowseTab() (tea.Model, tea.Cmd) {
+	if m.activeProvider == nil || !m.activeProvider.Capabilities().CanBrowse {
+		return m, nil
+	}
+	m.textInput.Blur()
+	m.tagPickerOpen = false
+	m.activeTab = tabBrowse
+	m.screen = screenBrowse
+	m.isLoading = true
+	return m, m.performBrowseCmd()
+}
+
+func (m *Model) openTagPicker() (tea.Model, tea.Cmd) {
+	if m.activeProvider == nil || !m.activeProvider.Capabilities().HasTags {
+		return m, nil
+	}
+	if cached, ok := m.tagsCache[m.activeProvider.ID()]; ok {
+		m.tags = cached
+		m.tagCursor = 0
+		m.tagPickerOpen = true
+		return m, nil
+	}
+	return m, m.fetchTagsCmd(m.activeProvider)
+}
+
+func (m *Model) applyTagAt(idx int) (tea.Model, tea.Cmd) {
+	if idx < 0 || idx >= len(m.tags) {
+		return m, nil
+	}
+	m.tagCursor = idx
+	m.activeTag = &m.tags[idx]
+	m.tagPickerOpen = false
+	m.isLoading = true
+	return m, m.performBrowseCmd()
+}
+
+func (m *Model) clearActiveTag() (tea.Model, tea.Cmd) {
+	m.activeTag = nil
+	m.tagPickerOpen = false
+	m.isLoading = true
+	return m, m.performBrowseCmd()
+}
+
+func (m *Model) openSeriesAt(idx int) (tea.Model, tea.Cmd) {
+	if idx < 0 || idx >= len(m.searchResults) {
+		return m, nil
+	}
+	selected := m.searchResults[idx]
+	if m.selectMode {
+		m.selectedURL = selected.Series.URL
+		m.selectedSeries = &selected.Series
+		if selected.Provider != nil {
+			m.selectedProvider = selected.Provider.Name()
+		}
+		if m.searchCancel != nil {
+			m.searchCancel()
+		}
+		if m.cancelFunc != nil {
+			m.cancelFunc()
+		}
+		return m, tea.Quit
+	}
+	m.activeSeries = selected.Series
+	m.activeProvider = selected.Provider
+	m.screen = screenChapters
+	m.isLoading = true
+	return m, m.fetchChaptersCmd(selected.Provider, selected.Series)
 }
 
 func (m *Model) updateChapters(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
@@ -576,7 +626,7 @@ func (m *Model) updateChapters(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 	case "ctrl+b", "pgup":
 		m.chapterCursor = max(0, m.chapterCursor-14)
-	case " ":
+	case "space", " ":
 		// Toggle chapter selection for batch download
 		if len(m.chapters) > 0 {
 			ch := m.chapters[m.chapterCursor]
@@ -584,47 +634,51 @@ func (m *Model) updateChapters(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.selectedChapters[key] = !m.selectedChapters[key]
 		}
 	case "a", "tab":
-		// Select / Deselect missing (un-downloaded) chapters
-		var missingCount int
-		var missingSelected int
-		for _, ch := range m.chapters {
-			k := chapterKey(ch)
-			if m.downloadedChapters[k] == "" {
-				missingCount++
-				if m.selectedChapters[k] {
-					missingSelected++
-				}
-			}
-		}
-
-		if missingCount > 0 {
-			if missingSelected == missingCount {
-				// All missing chapters are currently selected -> deselect all
-				m.selectedChapters = make(map[string]bool)
-			} else {
-				// Select all missing chapters
-				m.selectedChapters = make(map[string]bool)
-				for _, ch := range m.chapters {
-					k := chapterKey(ch)
-					if m.downloadedChapters[k] == "" {
-						m.selectedChapters[k] = true
-					}
-				}
-			}
-		} else {
-			// All chapters are already downloaded: fallback to standard toggle all
-			allSelected := len(m.selectedChapters) == len(m.chapters)
-			m.selectedChapters = make(map[string]bool)
-			if !allSelected {
-				for _, ch := range m.chapters {
-					m.selectedChapters[chapterKey(ch)] = true
-				}
-			}
-		}
+		m.toggleSelectMissingChapters()
 	case "d", "enter":
 		return m.queueSelectedChapters()
 	}
 	return m, nil
+}
+
+func (m *Model) toggleSelectMissingChapters() {
+	// Select / Deselect missing (un-downloaded) chapters
+	var missingCount int
+	var missingSelected int
+	for _, ch := range m.chapters {
+		k := chapterKey(ch)
+		if m.downloadedChapters[k] == "" {
+			missingCount++
+			if m.selectedChapters[k] {
+				missingSelected++
+			}
+		}
+	}
+
+	if missingCount > 0 {
+		if missingSelected == missingCount {
+			// All missing chapters are currently selected -> deselect all
+			m.selectedChapters = make(map[string]bool)
+		} else {
+			// Select all missing chapters
+			m.selectedChapters = make(map[string]bool)
+			for _, ch := range m.chapters {
+				k := chapterKey(ch)
+				if m.downloadedChapters[k] == "" {
+					m.selectedChapters[k] = true
+				}
+			}
+		}
+	} else {
+		// All chapters are already downloaded: fallback to standard toggle all
+		allSelected := len(m.selectedChapters) == len(m.chapters)
+		m.selectedChapters = make(map[string]bool)
+		if !allSelected {
+			for _, ch := range m.chapters {
+				m.selectedChapters[chapterKey(ch)] = true
+			}
+		}
+	}
 }
 
 func (m *Model) updateQueue(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
@@ -663,22 +717,7 @@ func (m *Model) updateQueue(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.queueCursor = 0
 		}
 	case "c":
-		// Clear completed
-		var remaining []*QueueItem
-		for _, item := range m.queue {
-			if item.Status != StatusCompleted {
-				remaining = append(remaining, item)
-			} else {
-				if m.completedQueueIDs == nil {
-					m.completedQueueIDs = make(map[string]bool)
-				}
-				m.completedQueueIDs[item.ID] = true
-			}
-		}
-		m.queue = remaining
-		m.queueCursor = 0
-		m.statusMsg = "Cleared completed downloads"
-		return m, dumpQueueAsyncCmd(m.queue, m.completedQueueIDs)
+		return m.clearCompletedQueue()
 	case "x", "delete", "backspace":
 		if len(visible) == 0 || m.queueCursor < 0 || m.queueCursor >= len(visible) {
 			return m, nil
@@ -690,19 +729,40 @@ func (m *Model) updateQueue(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		return m.cancelQueueSeries(visible[m.queueCursor])
 	case "r":
-		// Retry / resume pending or failed downloads
-		resumed := 0
-		for _, item := range m.queue {
-			if item.Status == StatusFailed {
-				item.Status = StatusQueued
-				item.ErrorMessage = ""
-				resumed++
-			}
-		}
-		m.statusMsg = fmt.Sprintf("Resumed %d download(s)", resumed)
-		return m.startNextDownload()
+		return m.resumeFailedDownloads()
 	}
 	return m, nil
+}
+
+func (m *Model) clearCompletedQueue() (tea.Model, tea.Cmd) {
+	var remaining []*QueueItem
+	for _, item := range m.queue {
+		if item.Status != StatusCompleted {
+			remaining = append(remaining, item)
+		} else {
+			if m.completedQueueIDs == nil {
+				m.completedQueueIDs = make(map[string]bool)
+			}
+			m.completedQueueIDs[item.ID] = true
+		}
+	}
+	m.queue = remaining
+	m.queueCursor = 0
+	m.statusMsg = "Cleared completed downloads"
+	return m, dumpQueueAsyncCmd(m.queue, m.completedQueueIDs)
+}
+
+func (m *Model) resumeFailedDownloads() (tea.Model, tea.Cmd) {
+	resumed := 0
+	for _, item := range m.queue {
+		if item.Status == StatusFailed {
+			item.Status = StatusQueued
+			item.ErrorMessage = ""
+			resumed++
+		}
+	}
+	m.statusMsg = fmt.Sprintf("Resumed %d download(s)", resumed)
+	return m.startNextDownload()
 }
 
 func sameQueueSeries(a, b *QueueItem) bool {

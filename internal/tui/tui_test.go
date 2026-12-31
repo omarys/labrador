@@ -3,10 +3,12 @@ package tui_test
 import (
 	"context"
 	"encoding/json"
+	"regexp"
 	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/omarys/labrador/internal/domain"
 	"github.com/omarys/labrador/internal/downloader"
 	"github.com/omarys/labrador/internal/provider"
@@ -508,5 +510,224 @@ func TestTUI_QueueRespectsProviderMaxConcurrentDownloads(t *testing.T) {
 	view := mod.View().Content
 	if !strings.Contains(view, "2 queued") || !strings.Contains(view, "1 downloading") {
 		t.Fatalf("expected 1 downloading and 2 queued for single-worker provider, got:\n%s", view)
+	}
+}
+
+var ansiRe = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
+
+// findRenderedCoords locates the first display-column (x) and line (y) of needle
+// in the ANSI-stripped rendered view so touch tests verify real screen geometry.
+func findRenderedCoords(t *testing.T, view string, needle string) (int, int) {
+	t.Helper()
+	lines := strings.Split(view, "\n")
+	for y, raw := range lines {
+		plain := ansiRe.ReplaceAllString(raw, "")
+		if idx := strings.Index(plain, needle); idx >= 0 {
+			x := lipgloss.Width(plain[:idx]) + 1
+			return x, y
+		}
+	}
+	t.Fatalf("could not find %q in rendered view:\n%s", needle, ansiRe.ReplaceAllString(view, ""))
+	return 0, 0
+}
+
+func tap(mod *tui.Model, x, y int) (*tui.Model, tea.Cmd) {
+	return updateMsg(mod, tea.MouseClickMsg{Button: tea.MouseLeft, X: x, Y: y})
+}
+
+func TestTUI_SpaceBarTogglesProvidersAndChapters(t *testing.T) {
+	prov := &recordingProv{
+		caps: provider.Capabilities{CanSearch: true, CanBrowse: true},
+		chapters: []domain.Chapter{
+			{ID: "c1", Title: "Chapter 1"},
+			{ID: "c2", Title: "Chapter 2"},
+		},
+	}
+	reg := provider.NewRegistry()
+	_ = reg.Register(prov)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	m := tui.NewModel(reg, downloader.New(nil), ctx, cancel)
+	mod := &m
+
+	// Initially unchecked; pressing Bubbletea v2 space key checks it.
+	if strings.Contains(mod.View().Content, "[x]") {
+		t.Fatalf("expected provider initially unchecked")
+	}
+	mod, _ = updateMsg(mod, tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
+	if !strings.Contains(mod.View().Content, "[x]") {
+		t.Fatalf("expected space bar to check provider, got:\n%s", mod.View().Content)
+	}
+	// Pressing space again unchecks it.
+	mod, _ = updateMsg(mod, tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
+	if strings.Contains(mod.View().Content, "[x]") {
+		t.Fatalf("expected second space bar to uncheck provider, got:\n%s", mod.View().Content)
+	}
+
+	// Open provider -> browse -> open series -> chapters.
+	mod, _ = updateMsg(mod, tea.KeyPressMsg{Code: tea.KeyEnter})
+	mod, cmd := pressRune(mod, 'l')
+	mod = runCmd(t, mod, cmd)
+	mod, cmd = updateMsg(mod, tea.KeyPressMsg{Code: tea.KeyEnter})
+	mod = runCmd(t, mod, cmd)
+
+	// Space bar toggles chapter selection.
+	mod, _ = updateMsg(mod, tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
+	if !strings.Contains(mod.View().Content, "[x]") {
+		t.Fatalf("expected space bar to toggle chapter selection, got:\n%s", mod.View().Content)
+	}
+}
+
+func TestTUI_TouchAllWindows(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+
+	prov := &recordingProv{
+		caps: provider.Capabilities{
+			CanSearch:      true,
+			CanBrowse:      true,
+			HasTags:        true,
+			SupportedSorts: []domain.SortOrder{domain.SortPopular, domain.SortRecent},
+		},
+		tags: []domain.Tag{
+			{ID: "action", Label: "Action"},
+			{ID: "fantasy", Label: "Fantasy"},
+		},
+		chapters: []domain.Chapter{
+			{ID: "c1", Title: "Chapter 1"},
+			{ID: "c2", Title: "Chapter 2"},
+		},
+	}
+
+	reg := provider.NewRegistry()
+	_ = reg.Register(prov)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// Exercise both compact (mobile/tablet) and wide (desktop/landscape) layouts.
+	for _, size := range []struct {
+		name string
+		w, h int
+	}{
+		{"compact", 80, 32},
+		{"desktop", 120, 36},
+	} {
+		t.Run(size.name, func(t *testing.T) {
+			m := tui.NewModel(reg, downloader.New(nil), ctx, cancel)
+			mod, _ := updateMsg(&m, tea.WindowSizeMsg{Width: size.w, Height: size.h})
+
+			// 1. Providers window: single tap toggles provider checkbox.
+			view := mod.View().Content
+			px, py := findRenderedCoords(t, view, "Recording (recording)")
+			mod, _ = tap(mod, px, py)
+			if !strings.Contains(mod.View().Content, "[x]") {
+				t.Fatalf("expected single tap on provider to check it, got:\n%s", mod.View().Content)
+			}
+
+			// Tap [ ⏎ Open ] on providers touch bar -> enters Search screen.
+			ox, oy := findRenderedCoords(t, mod.View().Content, "Open")
+			mod, _ = tap(mod, ox, oy)
+			view = mod.View().Content
+			if !strings.Contains(view, "[NORMAL]") {
+				t.Fatalf("expected Search screen after tapping Open, got:\n%s", view)
+			}
+
+			// 2. Search window: tap Search input focuses [INSERT] mode.
+			sx, sy := findRenderedCoords(t, view, "Search [NORMAL]")
+			mod, _ = tap(mod, sx, sy)
+			if !strings.Contains(mod.View().Content, "[INSERT]") {
+				t.Fatalf("expected [INSERT] mode after tapping search bar, got:\n%s", mod.View().Content)
+			}
+
+			// Tap Browse tab -> switches to Browse screen and blurs search input.
+			bx, by := findRenderedCoords(t, mod.View().Content, "2: Browse Catalog")
+			mod, cmd := tap(mod, bx, by)
+			mod = runCmd(t, mod, cmd)
+			view = mod.View().Content
+			if !strings.Contains(view, "Sort: popular") {
+				t.Fatalf("expected Browse screen after tapping tab, got:\n%s", view)
+			}
+
+			// 3. Browse window: tap Sort cycles sort order.
+			sortX, sortY := findRenderedCoords(t, view, "Sort: popular")
+			mod, cmd = tap(mod, sortX, sortY)
+			mod = runCmd(t, mod, cmd)
+			view = mod.View().Content
+			if !strings.Contains(view, "Sort: recent") {
+				t.Fatalf("expected sort to cycle to recent on tap, got:\n%s", view)
+			}
+
+			// Tap Tags button -> opens Tag Picker overlay.
+			tagBtnX, tagBtnY := findRenderedCoords(t, view, "Tags ]")
+			mod, cmd = tap(mod, tagBtnX, tagBtnY)
+			mod = runCmd(t, mod, cmd)
+			view = mod.View().Content
+			if !strings.Contains(view, "Select a tag") {
+				t.Fatalf("expected tag picker after tapping Tags, got:\n%s", view)
+			}
+
+			// Tap Fantasy tag row -> applies tag filter and closes overlay.
+			fx, fy := findRenderedCoords(t, view, "Fantasy")
+			mod, cmd = tap(mod, fx, fy)
+			mod = runCmd(t, mod, cmd)
+			view = mod.View().Content
+			if !strings.Contains(view, "Tag: Fantasy") {
+				t.Fatalf("expected Tag: Fantasy after tapping tag row, got:\n%s", view)
+			}
+
+			// Tap Clear Tag button -> clears active tag.
+			clearX, clearY := findRenderedCoords(t, view, "Clear Tag")
+			mod, cmd = tap(mod, clearX, clearY)
+			mod = runCmd(t, mod, cmd)
+			view = mod.View().Content
+			if !strings.Contains(view, "Tag: all") {
+				t.Fatalf("expected Tag: all after tapping Clear Tag, got:\n%s", view)
+			}
+
+			// Tap Open button on Browse -> opens Chapters screen.
+			openX, openY := findRenderedCoords(t, view, "Open ]")
+			mod, cmd = tap(mod, openX, openY)
+			mod = runCmd(t, mod, cmd)
+			view = mod.View().Content
+			if !strings.Contains(view, "Chapter 1") {
+				t.Fatalf("expected Chapters screen after tapping Open, got:\n%s", view)
+			}
+
+			// 4. Chapters window: tap Chapter 2 row toggles it.
+			c2x, c2y := findRenderedCoords(t, view, "Chapter 2")
+			mod, _ = tap(mod, c2x, c2y)
+			view = mod.View().Content
+			if !strings.Contains(view, "[x]") {
+				t.Fatalf("expected Chapter 2 checked after tap, got:\n%s", view)
+			}
+
+			// Tap Download button -> queues chapter, then tap Queue button -> opens Queue screen.
+			dlX, dlY := findRenderedCoords(t, view, "Download ]")
+			mod, _ = tap(mod, dlX, dlY)
+			qBtnX, qBtnY := findRenderedCoords(t, mod.View().Content, "Queue ]")
+			mod, _ = tap(mod, qBtnX, qBtnY)
+			view = mod.View().Content
+			if !strings.Contains(view, "Download Queue") {
+				t.Fatalf("expected Queue screen after tapping Queue, got:\n%s", view)
+			}
+
+			// 5. Queue window: tap queued chapter row (below series header) selects it, tap Filter toggles filter, tap Back returns.
+			qRowX, qRowY := findRenderedCoords(t, view, "Chapter 2")
+			mod, _ = tap(mod, qRowX, qRowY)
+
+			filtX, filtY := findRenderedCoords(t, mod.View().Content, "Filter")
+			mod, _ = tap(mod, filtX, filtY)
+			if !strings.Contains(mod.View().Content, "Hiding Completed") {
+				t.Fatalf("expected Hiding Completed after tapping Filter, got:\n%s", mod.View().Content)
+			}
+
+			backX, backY := findRenderedCoords(t, mod.View().Content, "Back ]")
+			mod, _ = tap(mod, backX, backY)
+			if !strings.Contains(mod.View().Content, "Series: Series 1") {
+				t.Fatalf("expected Chapters screen after tapping Back from Queue, got:\n%s", mod.View().Content)
+			}
+		})
 	}
 }

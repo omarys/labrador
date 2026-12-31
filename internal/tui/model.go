@@ -160,6 +160,7 @@ type Model struct {
 	// Touch / click tracking
 	lastClickTime time.Time
 	lastClickRow  int
+	hitZones      []hitZone
 }
 
 // IsCompact returns true when terminal width is < 100 or portrait aspect ratio,

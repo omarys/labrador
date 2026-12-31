@@ -4,9 +4,77 @@ import (
 	"fmt"
 	"time"
 
+	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"github.com/omarys/labrador/internal/domain"
 )
+
+type touchAction string
+
+const (
+	actionNone                touchAction = ""
+	actionOpenQueue           touchAction = "open_queue"
+	actionBack                touchAction = "back"
+	actionQuit                touchAction = "quit"
+	actionSelectProvider      touchAction = "select_provider"
+	actionToggleProvider      touchAction = "toggle_provider"
+	actionConfirmProviders    touchAction = "confirm_providers"
+	actionTabSearch           touchAction = "tab_search"
+	actionTabBrowse           touchAction = "tab_browse"
+	actionFocusSearch         touchAction = "focus_search"
+	actionSelectSeries        touchAction = "select_series"
+	actionOpenSeries          touchAction = "open_series"
+	actionCycleSort           touchAction = "cycle_sort"
+	actionOpenTags            touchAction = "open_tags"
+	actionClearTag            touchAction = "clear_tag"
+	actionSelectTag           touchAction = "select_tag"
+	actionApplyTag            touchAction = "apply_tag"
+	actionCloseTags           touchAction = "close_tags"
+	actionSelectChapter       touchAction = "select_chapter"
+	actionToggleChapter       touchAction = "toggle_chapter"
+	actionToggleMissingChaps  touchAction = "toggle_missing_chapters"
+	actionDownloadChapters    touchAction = "download_chapters"
+	actionSelectQueueItem     touchAction = "select_queue_item"
+	actionResumeQueue         touchAction = "resume_queue"
+	actionCancelQueueItem     touchAction = "cancel_queue_item"
+	actionToggleQueueFilter   touchAction = "toggle_queue_filter"
+	actionClearCompletedQueue touchAction = "clear_completed_queue"
+)
+
+type hitZone struct {
+	x1, y1, x2, y2 int
+	action         touchAction
+	index          int
+}
+
+type touchButton struct {
+	label  string
+	action touchAction
+}
+
+func (m *Model) addHitZone(x1, y1, x2, y2 int, action touchAction, index int) {
+	if x2 < x1 || y2 < y1 {
+		return
+	}
+	m.hitZones = append(m.hitZones, hitZone{
+		x1:     x1,
+		y1:     y1,
+		x2:     x2,
+		y2:     y2,
+		action: action,
+		index:  index,
+	})
+}
+
+func (m *Model) hitTest(x, y int) (hitZone, bool) {
+	for i := len(m.hitZones) - 1; i >= 0; i-- {
+		z := m.hitZones[i]
+		if x >= z.x1 && x <= z.x2 && y >= z.y1 && y <= z.y2 {
+			return z, true
+		}
+	}
+	return hitZone{}, false
+}
 
 // handleMouse processes touch taps, clicks, and scroll wheel events from foot and other modern terminals.
 func (m *Model) handleMouse(raw tea.MouseMsg) (tea.Model, tea.Cmd) {
@@ -19,8 +87,16 @@ func (m *Model) handleMouse(raw tea.MouseMsg) (tea.Model, tea.Cmd) {
 				if m.providerCursor > 0 {
 					m.providerCursor--
 				}
-			case screenSearch, screenBrowse:
+			case screenSearch:
 				if m.searchCursor > 0 {
+					m.searchCursor--
+				}
+			case screenBrowse:
+				if m.tagPickerOpen {
+					if m.tagCursor > 0 {
+						m.tagCursor--
+					}
+				} else if m.searchCursor > 0 {
 					m.searchCursor--
 				}
 			case screenChapters:
@@ -38,8 +114,16 @@ func (m *Model) handleMouse(raw tea.MouseMsg) (tea.Model, tea.Cmd) {
 				if m.providerCursor < len(m.providers)-1 {
 					m.providerCursor++
 				}
-			case screenSearch, screenBrowse:
+			case screenSearch:
 				if m.searchCursor < len(m.searchResults)-1 {
+					m.searchCursor++
+				}
+			case screenBrowse:
+				if m.tagPickerOpen {
+					if m.tagCursor < len(m.tags)-1 {
+						m.tagCursor++
+					}
+				} else if m.searchCursor < len(m.searchResults)-1 {
 					m.searchCursor++
 				}
 			case screenChapters:
@@ -65,186 +149,163 @@ func (m *Model) handleMouse(raw tea.MouseMsg) (tea.Model, tea.Cmd) {
 		m.lastClickTime = now
 		m.lastClickRow = msg.Y
 
-		// Check if clicking bottom Touch Action Bar
-		if m.height > 0 && msg.Y >= m.height-3 {
-			return m.handleTouchBarClick(msg.X)
+		if len(m.hitZones) == 0 {
+			m.View()
 		}
 
-		// Check screen-specific row taps
-		switch m.screen {
-		case screenProviders:
-			target := msg.Y - 4
-			if target >= 0 && target < len(m.providers) {
-				m.providerCursor = target
-				if isDoubleTap {
-					p := m.providers[target]
-					m.selectedProviders[p.ID()] = !m.selectedProviders[p.ID()]
-				}
-			}
-
-		case screenSearch, screenBrowse:
-			target := msg.Y - 5
-			maxVisible := 14
-			if m.height > 10 {
-				maxVisible = m.height - 8
-			}
-			start := 0
-			if m.searchCursor >= maxVisible {
-				start = m.searchCursor - maxVisible + 1
-			}
-			idx := start + target
-			if target >= 0 && idx < len(m.searchResults) {
-				if m.searchCursor == idx && isDoubleTap {
-					selected := m.searchResults[idx]
-					if m.selectMode {
-						m.selectedURL = selected.Series.URL
-						m.selectedSeries = &selected.Series
-						if selected.Provider != nil {
-							m.selectedProvider = selected.Provider.Name()
-						}
-						if m.searchCancel != nil {
-							m.searchCancel()
-						}
-						if m.cancelFunc != nil {
-							m.cancelFunc()
-						}
-						return m, tea.Quit
-					}
-					m.activeSeries = selected.Series
-					m.activeProvider = selected.Provider
-					m.screen = screenChapters
-					m.isLoading = true
-					return m, m.fetchChaptersCmd(selected.Provider, selected.Series)
-				}
-				m.searchCursor = idx
-			}
-
-		case screenChapters:
-			target := msg.Y - 5
-			maxVisible := 16
-			if m.height > 10 {
-				maxVisible = m.height - 10
-			}
-			start := 0
-			if m.chapterCursor >= maxVisible {
-				start = m.chapterCursor - maxVisible + 1
-			}
-			idx := start + target
-			if target >= 0 && idx < len(m.chapters) {
-				m.chapterCursor = idx
-				ch := m.chapters[idx]
-				key := chapterKey(ch)
-				m.selectedChapters[key] = !m.selectedChapters[key]
-			}
-
-		case screenQueue:
-			target := msg.Y - 8
-			visible := m.filteredQueue()
-			if target >= 0 && target < len(visible) {
-				m.queueCursor = target
-			}
+		if z, ok := m.hitTest(msg.X, msg.Y); ok {
+			return m.dispatchTouchAction(z, isDoubleTap)
 		}
 	}
 	return m, nil
 }
 
-func (m *Model) handleTouchBarClick(x int) (tea.Model, tea.Cmd) {
-	switch m.screen {
-	case screenSearch, screenBrowse:
-		if m.selectMode {
-			if x < 15 && len(m.searchResults) > 0 {
-				selected := m.searchResults[m.searchCursor]
-				m.selectedURL = selected.Series.URL
-				m.selectedSeries = &selected.Series
-				if selected.Provider != nil {
-					m.selectedProvider = selected.Provider.Name()
-				}
-				if m.searchCancel != nil {
-					m.searchCancel()
-				}
-				if m.cancelFunc != nil {
-					m.cancelFunc()
-				}
-				return m, tea.Quit
-			} else if x >= 15 && x < 30 {
-				m.textInput.Focus()
-				return m, nil
-			} else if x >= 30 {
-				return m, tea.Quit
-			}
-		} else {
-			if x < 14 && len(m.searchResults) > 0 {
-				selected := m.searchResults[m.searchCursor]
-				m.activeSeries = selected.Series
-				m.activeProvider = selected.Provider
-				m.screen = screenChapters
-				m.isLoading = true
-				return m, m.fetchChaptersCmd(selected.Provider, selected.Series)
-			} else if x >= 14 && x < 29 {
-				m.textInput.Focus()
-				return m, nil
-			} else if x >= 29 && x < 45 {
-				m.previousScreen = m.screen
-				m.screen = screenQueue
-				m.queueCursor = 0
-				return m, nil
-			} else if x >= 45 {
-				return m.handleBack()
-			}
-		}
+func (m *Model) dispatchTouchAction(z hitZone, isDoubleTap bool) (tea.Model, tea.Cmd) {
+	if z.action != actionFocusSearch && m.textInput.Focused() {
+		m.textInput.Blur()
+	}
 
-	case screenChapters:
-		if x < 15 && len(m.chapters) > 0 {
+	switch z.action {
+	case actionOpenQueue:
+		m.openQueueScreen()
+		return m, nil
+
+	case actionBack:
+		if m.screen == screenQueue {
+			m.screen = m.previousScreen
+			return m, nil
+		}
+		return m.handleBack()
+
+	case actionQuit:
+		return m.quitApp()
+
+	case actionSelectProvider:
+		if z.index >= 0 && z.index < len(m.providers) {
+			m.providerCursor = z.index
+			m.toggleProviderAt(z.index)
+		}
+		return m, nil
+
+	case actionToggleProvider:
+		m.toggleProviderAt(m.providerCursor)
+		return m, nil
+
+	case actionConfirmProviders:
+		return m.confirmProviders()
+
+	case actionTabSearch:
+		if m.activeProvider != nil && m.activeTab == tabBrowse {
+			return m.switchToSearchTab()
+		}
+		return m, nil
+
+	case actionTabBrowse:
+		if m.activeProvider != nil && m.activeProvider.Capabilities().CanBrowse && m.activeTab == tabSearch {
+			return m.switchToBrowseTab()
+		}
+		return m, nil
+
+	case actionFocusSearch:
+		m.activeTab = tabSearch
+		m.screen = screenSearch
+		m.textInput.Focus()
+		return m, textinput.Blink
+
+	case actionSelectSeries:
+		if z.index >= 0 && z.index < len(m.searchResults) {
+			if m.searchCursor == z.index && isDoubleTap {
+				return m.openSeriesAt(z.index)
+			}
+			m.searchCursor = z.index
+		}
+		return m, nil
+
+	case actionOpenSeries:
+		return m.openSeriesAt(m.searchCursor)
+
+	case actionCycleSort:
+		if m.activeTab == tabBrowse && m.activeProvider != nil {
+			m.cycleBrowseSort()
+			m.isLoading = true
+			return m, m.performBrowseCmd()
+		}
+		return m, nil
+
+	case actionOpenTags:
+		if m.activeTab == tabBrowse && m.activeProvider != nil && m.activeProvider.Capabilities().HasTags {
+			return m.openTagPicker()
+		}
+		return m, nil
+
+	case actionClearTag:
+		if m.activeTab == tabBrowse {
+			return m.clearActiveTag()
+		}
+		return m, nil
+
+	case actionSelectTag:
+		return m.applyTagAt(z.index)
+
+	case actionApplyTag:
+		return m.applyTagAt(m.tagCursor)
+
+	case actionCloseTags:
+		m.tagPickerOpen = false
+		return m, nil
+
+	case actionSelectChapter:
+		if z.index >= 0 && z.index < len(m.chapters) {
+			m.chapterCursor = z.index
+			ch := m.chapters[z.index]
+			key := chapterKey(ch)
+			m.selectedChapters[key] = !m.selectedChapters[key]
+		}
+		return m, nil
+
+	case actionToggleChapter:
+		if len(m.chapters) > 0 && m.chapterCursor >= 0 && m.chapterCursor < len(m.chapters) {
 			ch := m.chapters[m.chapterCursor]
 			key := chapterKey(ch)
 			m.selectedChapters[key] = !m.selectedChapters[key]
-		} else if x >= 15 && x < 27 {
-			allSelected := len(m.selectedChapters) == len(m.chapters)
-			m.selectedChapters = make(map[string]bool)
-			if !allSelected {
-				for _, ch := range m.chapters {
-					m.selectedChapters[chapterKey(ch)] = true
-				}
-			}
-		} else if x >= 27 && x < 45 {
-			return m.queueSelectedChapters()
-		} else if x >= 45 && x < 59 {
-			m.previousScreen = m.screen
-			m.screen = screenQueue
-			m.queueCursor = 0
-		} else if x >= 59 {
-			return m.handleBack()
 		}
+		return m, nil
 
-	case screenQueue:
-		if x < 15 {
-			for _, it := range m.queue {
-				if it.Status == StatusFailed {
-					it.Status = StatusQueued
-					it.ErrorMessage = ""
-				}
-			}
-			return m.startNextDownload()
-		} else if x >= 15 && x < 31 {
-			m.hideCompleted = !m.hideCompleted
-		} else if x >= 31 && x < 45 {
-			var remaining []*QueueItem
-			for _, it := range m.queue {
-				if it.Status != StatusCompleted {
-					remaining = append(remaining, it)
-				} else {
-					if m.completedQueueIDs == nil {
-						m.completedQueueIDs = make(map[string]bool)
-					}
-					m.completedQueueIDs[it.ID] = true
-				}
-			}
-			m.queue = remaining
-			return m, dumpQueueAsyncCmd(m.queue, m.completedQueueIDs)
-		} else if x >= 45 {
-			m.screen = m.previousScreen
+	case actionToggleMissingChaps:
+		m.toggleSelectMissingChapters()
+		return m, nil
+
+	case actionDownloadChapters:
+		return m.queueSelectedChapters()
+
+	case actionSelectQueueItem:
+		visible := m.filteredQueue()
+		if z.index >= 0 && z.index < len(visible) {
+			m.queueCursor = z.index
 		}
+		return m, nil
+
+	case actionResumeQueue:
+		return m.resumeFailedDownloads()
+
+	case actionCancelQueueItem:
+		visible := m.filteredQueue()
+		if len(visible) > 0 && m.queueCursor >= 0 && m.queueCursor < len(visible) {
+			return m.cancelQueueItem(visible[m.queueCursor])
+		}
+		return m, nil
+
+	case actionToggleQueueFilter:
+		m.hideCompleted = !m.hideCompleted
+		if m.queueCursor >= len(m.filteredQueue()) {
+			m.queueCursor = 0
+		}
+		return m, nil
+
+	case actionClearCompletedQueue:
+		return m.clearCompletedQueue()
 	}
+
 	return m, nil
 }
 
